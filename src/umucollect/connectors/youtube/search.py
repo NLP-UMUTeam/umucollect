@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+from typing import Any
+
+from umucollect.config.schema import SourceConfig
+from umucollect.connectors.youtube.client import YouTubeClient
+from umucollect.credentials import CredentialResolver
+
+
+def run_youtube_search_source(
+    source: SourceConfig,
+    resolver: CredentialResolver,
+) -> list[dict[str, Any]]:
+    """Run a YouTube search source and return raw API responses.
+
+    The function keeps the complete API response for each query instead of only
+    returning items. This preserves pagination tokens, pageInfo, etags, and other
+    metadata needed for reproducible collection.
+    """
+    if not source.credential:
+        raise ValueError(f"Source {source.id!r} does not define a credential")
+
+    credential = resolver.get(source.credential)
+
+    if credential.provider != "youtube":
+        raise ValueError(
+            f"Credential {credential.id!r} is for provider "
+            f"{credential.provider!r}, expected 'youtube'"
+        )
+
+    client = YouTubeClient(api_key=credential.value)
+
+    queries = source.options.get("queries")
+    if queries is None:
+        query = source.options.get("query") or source.link
+        queries = [query]
+
+    max_results = int(source.options.get("max_results", 25))
+    order = source.options.get("order", "relevance")
+
+    responses: list[dict[str, Any]] = []
+
+    for query in queries:
+        data = client.search(
+            query=query,
+            max_results=max_results,
+            order=order,
+            video_only=True,
+        )
+
+        responses.append(
+            {
+                "query": query,
+                "response": data,
+            }
+        )
+
+    return responses
