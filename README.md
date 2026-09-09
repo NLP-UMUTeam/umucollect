@@ -141,3 +141,17 @@ sources:
         maxItems: 10
         sort: "Latest + Top"
       timeout_seconds: 300
+```
+      
+## Upcoming features
+
+- Normalize dates consistently across platforms.
+- Add a web dashboard to inspect sources, items, errors and collection status.
+- Add a `stats` command for SQLite summaries and examples.
+- Track collection runs in SQLite with per-source execution history.
+- Report inserted vs updated items during indexing.
+- Preserve daily raw/normalized snapshots.
+- Improve error handling for Apify-based sources.
+- Add safer collection controls: `--dry-run`, limits and recent-run skipping.
+- Add TikTok and Facebook connectors through Apify.
+- Add CSV export for normalized items.
