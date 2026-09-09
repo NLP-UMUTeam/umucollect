@@ -3,9 +3,10 @@ name = "umucollect"
 version = "0.1.0"
 description = "Local-first data collection and normalization toolkit."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "typer>=0.12,<0.13",
+    "click>=8.1,<8.2",
     "rich>=13.7,<14",
     "pydantic>=2.7,<3",
     "pyyaml>=6.0,<7",

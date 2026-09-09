@@ -98,3 +98,46 @@ credentials:
 ```
 
 Secrets should not be committed to the repository.
+
+
+
+## Project configuration
+
+UMUCollect projects are configured with YAML files.
+
+Example:
+
+```yaml
+project:
+  id: umu
+  name: UMU Social Media Project
+  timezone: Europe/Madrid
+
+paths:
+  base: /data/user/umucollect/umu
+
+credentials:
+  - id: yt_main
+    provider: youtube
+    type: api_key
+    env: YOUTUBE_API_KEY
+
+  - id: apify_main
+    provider: apify
+    type: api_token
+    env: APIFY_TOKEN
+
+sources:
+  - id: twitter_umu_posts
+    platform: twitter
+    backend: apify
+    link: "https://x.com/UMU"
+    credential: apify_main
+    options:
+      actor_id: "apidojo/tweet-scraper"
+      input:
+        twitterHandles:
+          - "UMU"
+        maxItems: 10
+        sort: "Latest + Top"
+      timeout_seconds: 300
