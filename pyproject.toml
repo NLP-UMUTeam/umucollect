@@ -11,6 +11,8 @@ dependencies = [
     "pydantic>=2.7,<3",
     "pyyaml>=6.0,<7",
     "requests>=2.31,<3",
+    "yt-dlp[default]>=2026.8.19",
+    "deno>=2.9",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,390 @@
+import json
+
+import pytest
+
+from umucollect.normalize import UnsupportedPayload, normalize_payload
+from umucollect.normalize.common import iso_duration_seconds, to_count, to_utc
+from umucollect.pipeline.normalize import _deduplicate, _set_depth
+from umucollect.store import SQLiteStore
+
+# --- Rules ------------------------------------------------------------------------------
+
+
+def test_counts_keep_zero_and_hide_unknown():
+    assert to_count(0) == 0
+    assert to_count("0") == 0  # YouTube counters come as text
+    assert to_count("1750") == 1750
+    assert to_count("1,750") == 1750
+    assert to_count(None) is None
+    assert to_count(-1) is None  # hidden counter
+    assert to_count("n/a") is None
+    assert to_count(True) is None
+
+
+def test_dates_to_utc():
+    assert to_utc("2026-09-29T08:20:27.000Z") == "2026-09-29T08:20:27+00:00"
+    assert to_utc("Sun Jul 12 19:08:03 +0000 2026") == "2026-07-12T19:08:03+00:00"
+    assert to_utc(1562338162) == "2019-07-05T14:49:22+00:00"
+    assert to_utc(1562338162000) == "2019-07-05T14:49:22+00:00"
+    assert to_utc("June 5, 2009") == "2009-06-05"
+    assert to_utc("whenever") is None
+    assert to_utc(None) is None
+
+
+def test_iso_duration():
+    assert iso_duration_seconds("PT50S") == 50
+    assert iso_duration_seconds("PT1H24M6S") == 5046
+    assert iso_duration_seconds("nope") is None
+
+
+# --- Platforms ----------------------------------------------------------------------------
+
+
+def by_type(records, record_type):
+    return [record for record in records if record["record_type"] == record_type]
+
+
+def test_instagram_post_and_comment_scraper():
+    posts = normalize_payload(
+        {
+            "runs": [
+                {
+                    "actor_id": "apify/instagram-scraper",
+                    "items": [
+                        {
+                            "id": "1",
+                            "url": "https://www.instagram.com/p/AB/",
+                            "type": "Video",
+                            "productType": "clips",
+                            "timestamp": "2026-09-29T08:20:27.000Z",
+                            "caption": "hola #BBL26",
+                            "likesCount": 0,
+                            "commentsCount": 3,
+                            "hashtags": ["BBL26"],
+                            "paidPartnership": False,
+                            "newField": "x",
+                            "latestComments": [{"id": "c1", "text": "a", "likesCount": 6}],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    [post] = by_type(posts, "post")
+    assert post["post_type"] == "reel"
+    assert post["metrics"]["likes"] == 0  # real zero kept
+    assert post["metrics"]["views"] is None  # not given
+    assert post["extra"] == {"newField": "x"}  # unmapped keys are kept in extra
+    assert by_type(posts, "comment")[0]["post_id"] == "1"
+
+    comments = normalize_payload(
+        {
+            "actor_id": "apify/instagram-comment-scraper",
+            "items": [
+                {
+                    "id": "r1",
+                    "postUrl": "https://www.instagram.com/p/AB/",
+                    "parentCommentUrl": "https://www.instagram.com/p/AB/c/c1/",
+                    "likesCount": 2,
+                    "owner": {"id": "9", "username": "someone"},
+                }
+            ],
+        }
+    )
+    [reply] = comments
+    assert reply["parent_comment_id"] == "c1"
+    assert reply["post_url"] == "https://www.instagram.com/p/AB/"
+    assert reply["author_id"] == "9"
+
+
+def test_x_tweet_is_post_and_reply_is_comment():
+    records = normalize_payload(
+        {
+            "actor_id": "apidojo/tweet-scraper",
+            "items": [
+                {
+                    "id": "1",
+                    "createdAt": "Thu Jul 09 08:40:47 +0000 2026",
+                    "fullText": "hola",
+                    "likeCount": 0,
+                    "isReply": False,
+                    "conversationId": "1",
+                    "author": {"id": "26", "userName": "bilbaobbklive", "followers": 50312},
+                },
+                {
+                    "id": "2",
+                    "isReply": True,
+                    "conversationId": "1",
+                    "inReplyToId": "1",
+                    "likeCount": 0,
+                    "author": {"id": "77", "userName": "fan"},
+                },
+                {"noResults": True},
+            ],
+        }
+    )
+
+    [post] = by_type(records, "post")
+    [account] = by_type(records, "account")
+    [comment] = by_type(records, "comment")
+    assert post["created_at"] == "2026-07-09T08:40:47+00:00"
+    assert post["metrics"]["likes"] == 0
+    assert account["handle"] == "bilbaobbklive"  # only the author of posts, not of replies
+    assert comment["post_id"] == "1" and comment["parent_comment_id"] is None
+    assert comment["likes"] == 0
+
+
+def test_tiktok_video_and_linked_comments():
+    records = normalize_payload(
+        {
+            "actor_id": "clockworks/tiktok-scraper",
+            "items": [
+                {
+                    "id": "v1",
+                    "createTimeISO": "2026-07-12T00:28:54.000Z",
+                    "isSlideshow": True,
+                    "diggCount": 87,
+                    "collectCount": 0,
+                    "authorMeta": {"id": "a1", "name": "bilbaobbklive", "heart": 185500},
+                }
+            ],
+            "linked_datasets": {
+                "commentsDatasetUrl": {
+                    "url": {
+                        "items": [
+                            {
+                                "cid": "c1",
+                                "videoWebUrl": "https://www.tiktok.com/@bilbaobbklive/video/v1",
+                                "diggCount": 0,
+                                "repliesToId": None,
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    [post] = by_type(records, "post")
+    [account] = by_type(records, "account")
+    [comment] = by_type(records, "comment")
+    assert post["post_type"] == "carousel"
+    assert post["metrics"]["saves"] == 0
+    assert account["total_likes"] == 185500
+    assert comment["post_id"] == "v1" and comment["likes"] == 0
+
+
+def test_facebook_reactions_missing_types_are_zero_and_page_likes_null():
+    [post] = normalize_payload(
+        {
+            "actor_id": "apify/facebook-posts-scraper",
+            "items": [
+                {
+                    "postId": "f1",
+                    "url": "https://www.facebook.com/reel/1/",
+                    "reactionLikeCount": 8,
+                    "reactionLoveCount": 1,
+                    "textReferences": [{"url": "https://www.facebook.com/hashtag/bbl26?__eep__=6"}],
+                    "media": [{"__typename": "Video", "playable_duration_in_ms": 32251}],
+                }
+            ],
+        }
+    )
+    assert post["metrics"]["reactions"]["like"] == 8
+    assert post["metrics"]["reactions"]["angry"] == 0  # absent in Facebook = 0
+    assert post["metrics"]["comments"] is None  # the Actor does not give it
+    assert post["hashtags"] == ["bbl26"]
+    assert post["post_type"] == "reel"
+    assert post["duration_s"] == pytest.approx(32.251)
+
+    [page] = normalize_payload(
+        {
+            "actor_id": "apify/facebook-pages-scraper",
+            "items": [
+                {
+                    "pageId": "100",
+                    "likes": 0,
+                    "info": ["Bilbao BBK Live. 173,321 followers", "32 talking about this. Página"],
+                    "creation_date": "June 5, 2009",
+                }
+            ],
+        }
+    )
+    assert page["total_likes"] is None  # fake 0 -> null
+    assert page["talking_about"] == 32
+    assert page["created_at"] == "2009-06-05"
+
+
+def test_youtube_channel_counters_as_numbers_and_replies_deduplicated():
+    # comments.list replies come without videoId
+    reply = {"id": "t1.r1", "snippet": {"parentId": "t1", "likeCount": 0}}
+    records = normalize_payload(
+        {
+            "connector": "youtube/channel",
+            "channel": {
+                "items": [
+                    {
+                        "id": "UC1",
+                        "snippet": {"customUrl": "@bbk"},
+                        "statistics": {"subscriberCount": "1750", "viewCount": "0"},
+                    }
+                ]
+            },
+            "video_pages": [
+                {
+                    "items": [
+                        {
+                            "id": "v1",
+                            "snippet": {"publishedAt": "2026-03-31T10:30:47Z"},
+                            "statistics": {"likeCount": "5", "commentCount": "0"},
+                            "contentDetails": {"duration": "PT50S"},
+                        }
+                    ]
+                }
+            ],
+            "comments": {
+                "v1": {
+                    "thread_pages": [
+                        {
+                            "items": [
+                                {
+                                    "id": "t1",
+                                    "snippet": {
+                                        "totalReplyCount": 6,
+                                        "topLevelComment": {
+                                            "id": "t1",
+                                            "snippet": {"videoId": "v1"},
+                                        },
+                                    },
+                                    "replies": {"comments": [reply]},
+                                }
+                            ]
+                        }
+                    ],
+                    "reply_pages": {"t1": [{"items": [reply]}]},
+                    "error": None,
+                }
+            },
+        }
+    )
+
+    [account] = by_type(records, "account")
+    assert account["followers"] == 1750 and account["total_views"] == 0
+
+    [post] = by_type(records, "post")
+    assert post["metrics"] == {"likes": 5, "comments": 0, "views": None}
+    assert post["duration_s"] == 50
+
+    comments = by_type(_deduplicate(records), "comment")
+    assert sorted(c["comment_id"] for c in comments) == ["t1", "t1.r1"]  # reply only once
+    assert all(c["post_id"] == "v1" for c in comments)
+
+
+def test_unknown_actor_is_reported():
+    with pytest.raises(UnsupportedPayload):
+        normalize_payload({"actor_id": "someone/else", "items": []})
+
+
+def test_depth_from_parents():
+    comments = [
+        {"comment_id": "a", "parent_comment_id": None, "depth": None},
+        {"comment_id": "b", "parent_comment_id": "a", "depth": None},
+        {"comment_id": "c", "parent_comment_id": "b", "depth": None},
+        {"comment_id": "d", "parent_comment_id": "missing", "depth": None},
+    ]
+    _set_depth(comments)
+    assert [c["depth"] for c in comments] == [0, 1, 2, 1]
+
+
+# --- Store --------------------------------------------------------------------------------
+
+
+def make_post(run_id, collected_at, likes):
+    return {
+        "id": "instagram:post:1",
+        "record_type": "post",
+        "platform": "instagram",
+        "post_id": "1",
+        "url": "https://www.instagram.com/p/AB/",
+        "metrics": {"likes": likes},
+        "collection": {"run_id": run_id, "source_id": "s", "collected_at": collected_at},
+    }
+
+
+def test_store_history_and_linking(tmp_path):
+    store = SQLiteStore(tmp_path / "db.sqlite")
+    store.init()
+
+    assert store.upsert(make_post("R1", "2026-10-05T10:00:00+00:00", 10)) == "inserted"
+    assert store.upsert(make_post("R2", "2026-10-05T11:00:00+00:00", 12)) == "updated"
+    # Same run again (e.g. after fixing the normalizer): data refreshed, not counted twice.
+    assert store.upsert(make_post("R2", "2026-10-05T11:00:00+00:00", 12)) == "refreshed"
+
+    store.upsert(
+        {
+            "id": "instagram:comment:c1",
+            "record_type": "comment",
+            "platform": "instagram",
+            "comment_id": "c1",
+            "post_id": None,
+            "post_url": "https://www.instagram.com/p/AB",
+            "collection": {
+                "run_id": "R2",
+                "source_id": "c",
+                "collected_at": "2026-10-05T11:00:00+00:00",
+            },
+        }
+    )
+    assert store.link_comments_to_posts() == 1
+
+    with store.connect() as connection:
+        post = connection.execute("SELECT likes, seen_count FROM posts").fetchone()
+        history = connection.execute(
+            "SELECT run_id, metrics_json FROM snapshots WHERE record_type = 'post' ORDER BY run_id"
+        ).fetchall()
+        comment = connection.execute("SELECT post_id, data_json FROM comments").fetchone()
+
+    assert (post["likes"], post["seen_count"]) == (12, 2)
+    assert [(row["run_id"], json.loads(row["metrics_json"])["likes"]) for row in history] == [
+        ("R1", 10),
+        ("R2", 12),
+    ]
+    assert comment["post_id"] == "1"
+    assert json.loads(comment["data_json"])["post_id"] == "1"
+
+
+def test_youtube_keyword_search_payload():
+    """Raw payload of a YouTube keyword search source (connectors/youtube/search.py)."""
+    records = normalize_payload(
+        {
+            "platform": "youtube",
+            "backend": "api",
+            "responses": [
+                {
+                    "query": "bilbao bbk live",
+                    "response": {
+                        "items": [
+                            {
+                                "id": {"kind": "youtube#video", "videoId": "v1"},
+                                "snippet": {
+                                    "publishedAt": "2026-07-12T10:00:00Z",
+                                    "channelId": "UC1",
+                                    "channelTitle": "Some channel",
+                                    "title": "BBK Live 2026",
+                                    "description": "Concert",
+                                    "liveBroadcastContent": "none",
+                                },
+                            },
+                            {"id": {"kind": "youtube#channel", "channelId": "UC2"}},
+                        ]
+                    },
+                }
+            ],
+        }
+    )
+
+    [post] = records  # channel results are skipped
+    assert post["post_id"] == "v1"
+    assert post["title"] == "BBK Live 2026"
+    assert post["created_at"] == "2026-07-12T10:00:00+00:00"
+    assert post["extra"] == {"search_query": "bilbao bbk live"}

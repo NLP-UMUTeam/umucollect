@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import requests
-
+from umucollect.io.http import ipv4_session
 
 YOUTUBE_API_BASE_URL = "https://www.googleapis.com/youtube/v3"
 
@@ -17,11 +16,12 @@ class YouTubeClient:
 
     def __init__(self, api_key: str):
         self.api_key = api_key
+        self.session = ipv4_session()
 
     def get(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
         url = f"{YOUTUBE_API_BASE_URL}/{endpoint.lstrip('/')}"
 
-        response = requests.get(
+        response = self.session.get(
             url,
             params={
                 **params,

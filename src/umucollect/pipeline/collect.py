@@ -1,102 +1,72 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import copy
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
-from umucollect.connectors.youtube import run_youtube_search_source
 from umucollect.connectors.apify import (
     run_apify_actor_source,
     run_instagram_apify_source,
     run_twitter_apify_source,
 )
+from umucollect.connectors.youtube import (
+    run_youtube_channel_source,
+    run_youtube_search_source,
+)
 from umucollect.credentials import CredentialResolver
-from umucollect.io.json import write_json
+from umucollect.io.json import read_json, write_json
+from umucollect.pipeline.runs import new_raw_run_path, new_run_id
 from umucollect.pipeline.sources import select_sources
 
 
-def _format_path(template: str, base: str) -> Path:
-    return Path(template.format(base=base))
-
-
-def _raw_source_dir(config: UMUCollectProjectConfig, source: SourceConfig) -> Path:
-    base = config.paths.base
-    raw_root = _format_path(config.storage.raw.path, base=base)
-    return raw_root / source.id
-
-
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def collect_source_raw(
     config: UMUCollectProjectConfig,
     source: SourceConfig,
+    *,
+    run_id: str | None = None,
 ) -> Path:
-    """Collect one source and persist raw connector output as JSON."""
+    """Collect one source and persist raw connector output as a new per-run JSON file."""
     resolver = CredentialResolver(config.credentials)
 
-    if source.platform == "youtube" and source.backend == "api":
-        responses = run_youtube_search_source(source, resolver)
-        filename = "search_raw.json"
+    if source.platform == "youtube" and source.backend == "api" and source.connector == "channel":
+        payload: dict[str, Any] = run_youtube_channel_source(source, resolver)
 
-        payload: dict[str, Any] = {
-            "source_id": source.id,
-            "platform": source.platform,
-            "backend": source.backend,
-            "link": source.link,
-            "credential": source.credential,
-            "options": source.options,
-            "collected_at": _utc_now_iso(),
+    elif source.platform == "youtube" and source.backend == "api":
+        responses = run_youtube_search_source(source, resolver)
+
+        payload = {
             "responses": responses,
         }
 
     elif source.platform == "instagram" and source.backend == "apify":
         result = run_instagram_apify_source(source, resolver)
-        filename = "instagram_raw.json"
 
         payload = {
-            "source_id": source.id,
-            "platform": source.platform,
-            "backend": source.backend,
-            "link": source.link,
-            "credential": source.credential,
-            "options": source.options,
-            "collected_at": _utc_now_iso(),
             "actor_id": result["actor_id"],
             "runs": result["runs"],
         }
 
     elif source.platform == "apify" and source.backend == "actor":
         result = run_apify_actor_source(source, resolver)
-        filename = "actor_raw.json"
 
         payload = {
-            "source_id": source.id,
-            "platform": source.platform,
-            "backend": source.backend,
-            "link": source.link,
-            "credential": source.credential,
-            "options": source.options,
-            "collected_at": _utc_now_iso(),
             "actor_id": result["actor_id"],
             "input": result["input"],
             "items": result["items"],
+            "linked_datasets": result["linked_datasets"],
         }
 
     elif source.platform == "twitter" and source.backend == "apify":
         result = run_twitter_apify_source(source, resolver)
-        filename = "twitter_raw.json"
 
         payload = {
-            "source_id": source.id,
-            "platform": source.platform,
-            "backend": source.backend,
-            "link": source.link,
-            "credential": source.credential,
-            "options": source.options,
-            "collected_at": _utc_now_iso(),
             "actor_id": result["actor_id"],
             "input": result["input"],
             "items": result["items"],
@@ -108,20 +78,122 @@ def collect_source_raw(
             f"{source.platform!r}/{source.backend!r}"
         )
 
-    output_path = _raw_source_dir(config, source) / filename
+    run_id, output_path = new_raw_run_path(config, source, run_id or new_run_id())
+
+    payload = {
+        "source_id": source.id,
+        "platform": source.platform,
+        "backend": source.backend,
+        "link": source.link,
+        "credential": source.credential,
+        "options": source.options,
+        "run_id": run_id,
+        "collected_at": _utc_now_iso(),
+        **payload,
+    }
+
     return write_json(output_path, payload)
 
+
+class ChainError(RuntimeError):
+    """A chained source cannot get its inputs from the source it depends on."""
+
+
+@dataclass
+class CollectResult:
+    source_id: str
+    path: Path | None = None
+    error: str | None = None
+    skipped: str | None = None
+
+
+def payload_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Items of a raw payload in both layouts (Instagram `runs` and generic `items`)."""
+    if "runs" in payload:
+        return [item for run in payload.get("runs") or [] for item in run.get("items") or []]
+    return list(payload.get("items") or [])
+
+
+def resolve_chained_source(
+    source: SourceConfig,
+    collected: dict[str, dict[str, Any]],
+) -> SourceConfig:
+    """Fill the Actor input of a source from the items of another source of the same run.
+
+    In the YAML:
+
+        options:
+          inputs_from:
+            source: bbk_instagram_posts   # source collected earlier in the same run
+            field: url                    # field of each item to take
+            input_key: directUrls         # Actor input field to fill
+            as_object: url                # optional: wrap each value as {"url": value}
+
+    The effective input is stored in the raw payload (`options`), so the provenance is kept.
+    """
+    chain = source.options.get("inputs_from")
+    if not chain:
+        return source
+
+    origin = collected.get(chain["source"])
+    if origin is None:
+        raise ChainError(
+            f"source {source.id!r} needs {chain['source']!r} collected earlier in the same run "
+            f"(put it before in the YAML and check that it did not fail)"
+        )
+
+    values: list[Any] = []
+    for item in payload_items(origin):
+        value = item.get(chain["field"])
+        if value is not None and value not in values and not item.get("error"):
+            values.append(value)
+
+    if chain.get("as_object"):
+        values = [{chain["as_object"]: value} for value in values]
+
+    options = copy.deepcopy(source.options)
+    options.pop("inputs_from")
+    options["inputs_from_applied"] = chain
+    options["input"] = {**(options.get("input") or {}), chain["input_key"]: values}
+
+    return source.model_copy(update={"options": options})
 
 
 def collect_all_raw(
     config: UMUCollectProjectConfig,
     *,
     source_id: str | None = None,
-) -> list[Path]:
-    paths = []
+) -> list[CollectResult]:
+    """Collect all (or one) sources. All sources in one call share the same run id.
+
+    Sources run in YAML order; a source with `inputs_from` uses the items of a source collected
+    before it in this run. A failing source is reported and the others go on.
+    """
+    run_id = new_run_id()
+    collected: dict[str, dict[str, Any]] = {}
+    results: list[CollectResult] = []
 
     for source in select_sources(config, source_id):
-        path = collect_source_raw(config, source)
-        paths.append(path)
+        try:
+            effective = resolve_chained_source(source, collected)
+        except ChainError as error:
+            results.append(CollectResult(source.id, skipped=str(error)))
+            continue
 
-    return paths
+        chain = effective.options.get("inputs_from_applied")
+        if chain and not effective.options["input"][chain["input_key"]]:
+            reason = f"nothing to collect: {chain['source']!r} has no items"
+            results.append(CollectResult(source.id, skipped=reason))
+            continue
+
+        try:
+            path = collect_source_raw(config, effective, run_id=run_id)
+        except Exception as error:  # noqa: BLE001 - report and go on with the next source
+            message = f"{type(error).__name__}: {error}"[:1000]
+            results.append(CollectResult(source.id, error=message))
+            continue
+
+        collected[source.id] = read_json(path)
+        results.append(CollectResult(source.id, path=path))
+
+    return results

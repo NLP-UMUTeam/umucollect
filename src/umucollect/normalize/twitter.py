@@ -1,162 +1,152 @@
+"""X/Twitter: apidojo/tweet-scraper (tweets of an account and replies by conversationIds)."""
+
 from __future__ import annotations
 
 from typing import Any
 
+from umucollect.normalize.common import (
+    Picker,
+    account_record,
+    comment_record,
+    post_record,
+    to_bool,
+    to_count,
+    to_utc,
+    urls_in,
+)
 
-def normalize_twitter_item(
-    item: dict[str, Any],
-    *,
-    source_id: str,
-) -> dict[str, Any] | None:
-    """Normalize one Twitter/X item returned by an Apify Actor.
+PLATFORM = "twitter"
 
-    Different Twitter/X Apify Actors expose slightly different field names.
-    This normalizer is intentionally tolerant and keeps the full raw item.
-    """
-    if item.get("error"):
-        return {
-            "id": f"twitter:error:{source_id}:{item.get('error')}",
-            "platform": "twitter",
-            "source_id": source_id,
-            "type": "error",
-            "provider_id": None,
-            "url": item.get("url"),
-            "title": None,
-            "description": item.get("errorDescription") or item.get("error"),
-            "published_at": None,
-            "author": None,
-            "metrics": {},
-            "media": {},
-            "raw": item,
-        }
 
-    provider_id = (
-        item.get("id")
-        or item.get("tweetId")
-        or item.get("tweet_id")
-        or item.get("rest_id")
+def normalize_author(author: dict[str, Any]) -> dict[str, Any]:
+    p = Picker(author)
+
+    url_entities = ((p.get("entities") or {}).get("url") or {}).get("urls") or []
+    links = [entry.get("expanded_url") for entry in url_entities if entry.get("expanded_url")]
+    links += [url for url in urls_in(author.get("description")) if url not in links]
+
+    return account_record(
+        PLATFORM,
+        account_id=p.get("id"),
+        url=p.get("url"),
+        handle=p.get("userName"),
+        display_name=p.get("name"),
+        bio=p.get("description"),
+        links=links,
+        followers=to_count(p.get("followers")),
+        following=to_count(p.get("following")),
+        posts_count=to_count(p.get("statusesCount")),
+        created_at=to_utc(p.get("createdAt")),
+        verified=to_bool(p.get("isVerified")),
+        location=p.get("location") or None,
+        is_private=to_bool(p.get("protected")),
+        extra=p.extra(),
+        raw=author,
     )
 
-    url = item.get("url") or item.get("twitterUrl") or item.get("link")
 
-    if provider_id is None and url:
-        provider_id = url.rstrip("/").split("/")[-1]
+def _post_type(item: dict[str, Any]) -> str:
+    if item.get("isRetweet"):
+        return "retweet"
+    if item.get("isQuote"):
+        return "quote"
+    if item.get("isReply"):
+        return "reply"
+    return "original"
 
-    if provider_id is None:
-        return None
 
-    text = (
-        item.get("text")
-        or item.get("fullText")
-        or item.get("full_text")
-        or item.get("content")
-        or ""
-    )
+def _video_duration(item: dict[str, Any]) -> float | None:
+    for media in (item.get("extendedEntities") or {}).get("media") or []:
+        millis = (media.get("video_info") or {}).get("duration_millis")
+        if millis is not None:
+            return millis / 1000
 
-    created_at = (
-        item.get("createdAt")
-        or item.get("created_at")
-        or item.get("timestamp")
-        or item.get("date")
-    )
+    return None
 
-    author = item.get("author") or item.get("user") or {}
 
-    author_username = (
-        item.get("authorUsername")
-        or item.get("username")
-        or author.get("userName")
-        or author.get("username")
-        or author.get("screen_name")
-    )
+def normalize_tweet(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """A tweet of the account (post + its author's profile) or a reply (comment)."""
+    if item.get("noResults") or not item.get("id"):
+        return []
 
-    author_name = (
-        item.get("authorName")
-        or item.get("name")
-        or author.get("name")
-        or author.get("displayName")
-    )
+    p = Picker(item)
+    entities = p.get("entities") or {}
+    author = p.get("author") or {}
+    text = p.first("fullText", "text")
+    p.use("text", "fullText")
 
-    author_id = (
-        item.get("authorId")
-        or item.get("userId")
-        or author.get("id")
-        or author.get("id_str")
-        or author.get("rest_id")
-    )
+    tweet_id = str(p.get("id"))
+    conversation_id = p.get("conversationId")
+    in_reply_to = p.get("inReplyToId")
 
-    return {
-        "id": f"twitter:post:{provider_id}",
-        "platform": "twitter",
-        "source_id": source_id,
-        "type": "post",
-        "provider_id": str(provider_id),
-        "url": url,
-        "title": text[:120] if text else None,
-        "description": text,
-        "published_at": created_at,
-        "author": {
-            "id": author_id,
-            "username": author_username,
-            "name": author_name,
-            "url": (
-                f"https://x.com/{author_username}"
-                if author_username
-                else None
-            ),
+    hashtags = [tag.get("text") for tag in entities.get("hashtags") or []]
+    mentions = [user.get("screen_name") for user in entities.get("user_mentions") or []]
+    urls = [url.get("expanded_url") for url in entities.get("urls") or []]
+
+    metrics_likes = to_count(p.get("likeCount"))
+    metrics_replies = to_count(p.get("replyCount"))
+    created_at = to_utc(p.get("createdAt"))
+
+    # A reply inside a conversation collected for replies -> comment of the root tweet.
+    if p.get("isReply") and conversation_id and str(conversation_id) != tweet_id:
+        parent = (
+            str(in_reply_to) if in_reply_to and str(in_reply_to) != str(conversation_id) else None
+        )
+        p.use("isRetweet", "isQuote")
+
+        comment = comment_record(
+            PLATFORM,
+            comment_id=tweet_id,
+            post_id=str(conversation_id),
+            parent_comment_id=parent,
+            url=p.get("url"),
+            author_id=author.get("id"),
+            author_handle=author.get("userName"),
+            author_name=author.get("name"),
+            author_verified=to_bool(author.get("isVerified")),
+            created_at=created_at,
+            text_raw=text,
+            likes=metrics_likes,
+            replies_count=metrics_replies,
+            mentions=mentions,
+            raw=item,
+        )
+        comment["extra"] = p.extra()
+        return [comment]
+
+    place = p.get("place") or None
+
+    post = post_record(
+        PLATFORM,
+        post_id=tweet_id,
+        url=p.get("url"),
+        author_id=author.get("id"),
+        author_handle=author.get("userName"),
+        created_at=created_at,
+        text_raw=text,
+        lang=p.get("lang"),
+        post_type=_post_type(item),
+        is_pinned=to_bool(p.get("isPinned")),
+        hashtags=hashtags,
+        mentions=mentions,
+        urls=urls,
+        location=place,
+        duration_s=_video_duration(item),
+        metrics={
+            "likes": metrics_likes,
+            "comments": metrics_replies,
+            "shares": to_count(p.get("retweetCount")),
+            "quotes": to_count(p.get("quoteCount")),
+            "views": to_count(p.get("viewCount")),
+            "saves": to_count(p.get("bookmarkCount")),
         },
-        "metrics": {
-            "likes": (
-                item.get("likeCount")
-                or item.get("likes")
-                or item.get("favorite_count")
-                or item.get("favoriteCount")
-            ),
-            "retweets": (
-                item.get("retweetCount")
-                or item.get("retweets")
-                or item.get("retweet_count")
-            ),
-            "replies": (
-                item.get("replyCount")
-                or item.get("replies")
-                or item.get("reply_count")
-            ),
-            "quotes": (
-                item.get("quoteCount")
-                or item.get("quotes")
-                or item.get("quote_count")
-            ),
-            "views": (
-                item.get("viewCount")
-                or item.get("views")
-                or item.get("impressionCount")
-            ),
-        },
-        "media": {
-            "images": item.get("images") or item.get("photos") or [],
-            "videos": item.get("videos") or [],
-            "media": item.get("media") or [],
-        },
-        "raw": item,
-    }
+        raw=item,
+    )
+    p.use("isReply", "isRetweet", "isQuote")
+    post["extra"] = p.extra()
 
+    records = [post]
+    if author.get("id"):
+        records.append(normalize_author(author))
 
-def normalize_twitter_raw(
-    raw_payload: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Normalize a UMUCollect Twitter/X Apify raw payload."""
-    source_id = raw_payload["source_id"]
-    rows: list[dict[str, Any]] = []
-
-    for item in raw_payload.get("items", []):
-        row = normalize_twitter_item(item, source_id=source_id)
-
-        if row is not None:
-            row["collection"] = {
-                "actor_id": raw_payload.get("actor_id"),
-                "input": raw_payload.get("input"),
-            }
-            rows.append(row)
-
-    return rows
+    return records

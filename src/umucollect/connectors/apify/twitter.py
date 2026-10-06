@@ -6,7 +6,6 @@ from umucollect.config.schema import SourceConfig
 from umucollect.connectors.apify.client import ApifyClient
 from umucollect.credentials import CredentialResolver
 
-
 DEFAULT_TWITTER_ACTOR_ID = "61RPP7dywgiy0JPD0"
 
 

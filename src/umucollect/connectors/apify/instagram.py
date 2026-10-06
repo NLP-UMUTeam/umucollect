@@ -6,7 +6,6 @@ from umucollect.config.schema import SourceConfig
 from umucollect.connectors.apify.client import ApifyClient
 from umucollect.credentials import CredentialResolver
 
-
 INSTAGRAM_SCRAPER_ACTOR_ID = "apify/instagram-scraper"
 DEFAULT_MAX_ITEMS = 10
 
