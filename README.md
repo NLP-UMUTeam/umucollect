@@ -82,7 +82,11 @@ project:
   name: BBK Live
 
 paths:
-  base: /data/umucollect-projects/bbklive   # everything is stored under this folder
+  base: /data/umucollect-projects/bbklive   # everything is stored under this folder...
+
+storage:
+  media:
+    path: "{base}/media"   # ...except media, which can go elsewhere (e.g. /data/big-disk/media)
 
 media:
   mode: archive          # none | metadata | cache | archive (cache/archive download files)
@@ -170,10 +174,16 @@ Normalization and media extraction depend on the Actor's output format. Supporte
 {base}/normalized/<platform>/<run_id>/accounts.jsonl  normalized records, one folder per platform
 {base}/normalized/<platform>/<run_id>/posts.jsonl
 {base}/normalized/<platform>/<run_id>/comments.jsonl
-{base}/media/<platform>/<account|post>/<id>/...       downloaded files
+{media}/<platform>/<account|post>/<id>/...            downloaded files ({media} = storage.media.path)
 {base}/db.sqlite                                      project database
 {base}/logs/
 ```
+
+`storage.raw.path`, `storage.normalized.path`, `storage.database.path` and `storage.media.path`
+default to folders under `paths.base` and can each point somewhere else. A typical case is keeping
+the text data where an application needs it and sending the media, which grows much faster, to a
+bigger disk or to a network folder mounted on the server. Paths in the `media` table are relative
+to `storage.media.path`, so the media folder can be moved later by changing only the YAML.
 
 The run id is the UTC time of the collection (e.g. `20261006T085757Z`). Raw files from older
 versions (`raw/<source_id>/<platform>_raw.json`) are read as the run `legacy`.
@@ -186,7 +196,7 @@ versions (`raw/<source_id>/<platform>_raw.json`) are read as the run `legacy`.
 | `posts` | Latest version of each post (text, type, metrics...). |
 | `comments` | Comments and replies, with `post_id`, `parent_comment_id` and `depth`. |
 | `snapshots` | Values seen in each run (followers, likes, views...): the history. |
-| `media` | Downloaded files: owner, role, path, sha256, run id, status. |
+| `media` | Downloaded files: owner, role, path (relative to `storage.media.path`), sha256, run id, status. |
 
 Records have ids like `instagram:post:<id>`, a `platform` column, the main fields as columns and
 the whole record in `data_json` (common fields, platform-specific fields in `extra`, and the raw

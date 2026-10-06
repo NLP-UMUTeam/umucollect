@@ -52,11 +52,11 @@ def _base_row(ref: MediaRef, run_id: str) -> dict:
 def _store_file(
     source: Path,
     relative: Path,
-    base: Path,
+    media_root: Path,
     row: dict,
     store: SQLiteStore,
 ) -> None:
-    target = base / relative
+    target = media_root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(source), target)
 
@@ -93,7 +93,7 @@ def _video_format(max_height: int | None) -> str:
 def download_with_ytdlp(
     ref: MediaRef,
     *,
-    base: Path,
+    media_root: Path,
     run_id: str,
     store: SQLiteStore,
     config: MediaConfig,
@@ -103,13 +103,13 @@ def download_with_ytdlp(
 
     from umucollect.media.download import DownloadResult
 
-    directory = Path("media") / ref.platform / ref.owner_type / ref.owner_id
+    directory = Path(ref.platform) / ref.owner_type / ref.owner_id
     row = _base_row(ref, run_id)
     max_bytes = (
         config.limits.max_file_size_mb * 1024 * 1024 if config.limits.max_file_size_mb else None
     )
 
-    with tempfile.TemporaryDirectory(dir=base, prefix=".ytdlp-") as tmp:
+    with tempfile.TemporaryDirectory(dir=media_root, prefix=".ytdlp-") as tmp:
         tmp_path = Path(tmp)
 
         common = {
@@ -147,12 +147,12 @@ def download_with_ytdlp(
             return DownloadResult(ref.media_id, "skipped", error=message)
 
         relative = directory / f"{ref.position:02d}_video{video_file.suffix}"
-        _store_file(video_file, relative, base, row, store)
+        _store_file(video_file, relative, media_root, row, store)
 
         if config.types.subtitles:
             _download_subtitles(
                 ref,
-                base=base,
+                media_root=media_root,
                 run_id=run_id,
                 store=store,
                 config=config,
@@ -166,7 +166,7 @@ def download_with_ytdlp(
 def _download_subtitles(
     ref: MediaRef,
     *,
-    base: Path,
+    media_root: Path,
     run_id: str,
     store: SQLiteStore,
     config: MediaConfig,
@@ -213,4 +213,4 @@ def _download_subtitles(
             alt_text=lang,
         )
         relative = directory / f"{ref.position:02d}_subtitles.{lang}{path.suffix}"
-        _store_file(path, relative, base, _base_row(sub_ref, run_id), store)
+        _store_file(path, relative, media_root, _base_row(sub_ref, run_id), store)

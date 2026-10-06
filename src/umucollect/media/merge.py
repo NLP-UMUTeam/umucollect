@@ -54,7 +54,7 @@ def _pending_pairs(store: SQLiteStore) -> list[tuple[dict, dict]]:
     ]
 
 
-def merge_tracks(base: Path, store: SQLiteStore) -> dict[str, int]:
+def merge_tracks(media_root: Path, store: SQLiteStore) -> dict[str, int]:
     """Merge every pending video/audio track pair. Returns counts by status.
 
     The merged video gets the run id of the video track it comes from.
@@ -71,7 +71,7 @@ def merge_tracks(base: Path, store: SQLiteStore) -> dict[str, int]:
         owner = f"{video['platform']}:{video['owner_type']}:{video['owner_id']}"
         media_id = f"{owner}:video:{video['position']}"
         relative = Path(video["file_path"]).with_name(f"{video['position']:02d}_video.mp4")
-        temporary = base / relative.with_name(relative.stem + ".part.mp4")
+        temporary = media_root / relative.with_name(relative.stem + ".part.mp4")
 
         row = {
             "media_id": media_id,
@@ -98,9 +98,9 @@ def merge_tracks(base: Path, store: SQLiteStore) -> dict[str, int]:
             "error",
             "-y",
             "-i",
-            str(base / video["file_path"]),
+            str(media_root / video["file_path"]),
             "-i",
-            str(base / audio["file_path"]),
+            str(media_root / audio["file_path"]),
             "-map",
             "0:v:0",
             "-map",
@@ -121,7 +121,7 @@ def merge_tracks(base: Path, store: SQLiteStore) -> dict[str, int]:
             continue
 
         content = temporary.read_bytes()
-        temporary.replace(base / relative)
+        temporary.replace(media_root / relative)
 
         store.record_media(
             {

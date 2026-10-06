@@ -15,6 +15,11 @@ project:
 paths:
   base: /data/umucollect-projects/bbklive
 
+storage:
+  media:
+    # Media files (videos, images...) can be stored outside the base, e.g. on a bigger disk.
+    path: "{base}/media"
+
 media:
   mode: archive
   types:

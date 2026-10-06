@@ -1,4 +1,5 @@
 import hashlib
+from pathlib import Path
 
 import requests
 
@@ -191,14 +192,14 @@ def test_post_media_downloaded_once_and_registered(tmp_path):
     session = FakeSession({"https://cdn/1.jpg": FakeResponse(b"jpeg-bytes")})
 
     first = download_ref(
-        ref, base=tmp_path, run_id="R1", store=store, config=MediaConfig(), session=session
+        ref, media_root=tmp_path, run_id="R1", store=store, config=MediaConfig(), session=session
     )
     second = download_ref(
-        ref, base=tmp_path, run_id="R2", store=store, config=MediaConfig(), session=session
+        ref, media_root=tmp_path, run_id="R2", store=store, config=MediaConfig(), session=session
     )
 
     assert first.status == "downloaded"
-    assert first.file_path == "media/instagram/post/p1/01_image.jpg"
+    assert first.file_path == "instagram/post/p1/01_image.jpg"
     assert (tmp_path / first.file_path).read_bytes() == b"jpeg-bytes"
     assert second.status == "exists"
     assert len(session.calls) == 1
@@ -217,14 +218,19 @@ def test_avatar_keeps_history_without_duplicates(tmp_path):
     def run(run_id, content):
         session = FakeSession({"https://cdn/a.jpg": FakeResponse(content)})
         return download_ref(
-            ref, base=tmp_path, run_id=run_id, store=store, config=MediaConfig(), session=session
+            ref,
+            media_root=tmp_path,
+            run_id=run_id,
+            store=store,
+            config=MediaConfig(),
+            session=session,
         )
 
     assert run("R1", b"old").status == "downloaded"
     assert run("R2", b"old").status == "unchanged"
     assert run("R3", b"new").status == "downloaded"
 
-    files = sorted(p.name for p in (tmp_path / "media/instagram/account/286").iterdir())
+    files = sorted(p.name for p in (tmp_path / "instagram/account/286").iterdir())
     assert files == ["avatar_R1.jpg", "avatar_R3.jpg"]
     assert [row["run_id"] for row in media_rows(store)] == ["R1", "R3"]
 
@@ -235,7 +241,7 @@ def test_failed_download_is_recorded_and_retried(tmp_path):
 
     failed = download_ref(
         ref,
-        base=tmp_path,
+        media_root=tmp_path,
         run_id="R1",
         store=store,
         config=MediaConfig(types={"videos": True}),
@@ -243,7 +249,7 @@ def test_failed_download_is_recorded_and_retried(tmp_path):
     )
     ok = download_ref(
         ref,
-        base=tmp_path,
+        media_root=tmp_path,
         run_id="R2",
         store=store,
         config=MediaConfig(types={"videos": True}),
@@ -253,7 +259,7 @@ def test_failed_download_is_recorded_and_retried(tmp_path):
     assert failed.status == "failed" and "403" in failed.error
     assert ok.status == "downloaded" and ok.file_path.endswith("01_video.mp4")
     assert [row["status"] for row in media_rows(store)] == ["ok"]
-    assert not list((tmp_path / "media/tiktok/post/v1").glob("*.part"))
+    assert not list((tmp_path / "tiktok/post/v1").glob("*.part"))
 
 
 def test_disabled_type_and_size_limit(tmp_path):
@@ -263,11 +269,11 @@ def test_disabled_type_and_size_limit(tmp_path):
     session = FakeSession({"https://cdn/i.jpg": FakeResponse(b"x" * (2 * 1024 * 1024))})
 
     disabled = download_ref(
-        video, base=tmp_path, run_id="R1", store=store, config=MediaConfig(), session=session
+        video, media_root=tmp_path, run_id="R1", store=store, config=MediaConfig(), session=session
     )
     too_large = download_ref(
         image,
-        base=tmp_path,
+        media_root=tmp_path,
         run_id="R1",
         store=store,
         config=MediaConfig(limits={"max_file_size_mb": 1}),
@@ -287,7 +293,7 @@ def test_apify_storage_urls_get_the_token(tmp_path):
 
     download_ref(
         ref,
-        base=tmp_path,
+        media_root=tmp_path,
         run_id="R1",
         store=store,
         config=MediaConfig(types={"videos": True}),
@@ -310,7 +316,7 @@ def test_merge_video_and_audio_tracks(tmp_path):
         pytest.skip("ffmpeg not installed")
 
     store = make_store(tmp_path)
-    directory = tmp_path / "media/facebook/post/f1"
+    directory = tmp_path / "facebook/post/f1"
     directory.mkdir(parents=True)
 
     def make(args, name):
@@ -336,7 +342,7 @@ def test_merge_video_and_audio_tracks(tmp_path):
                 "owner_id": "f1",
                 "role": role,
                 "position": 1,
-                "file_path": f"media/facebook/post/f1/{name}",
+                "file_path": f"facebook/post/f1/{name}",
                 "run_id": "R1",
                 "downloaded_at": "t",
                 "status": "ok",
@@ -403,3 +409,34 @@ def test_media_skips_sources_without_raw_data(tmp_path):
     )
 
     assert download_all_media(config) == {"never_collected": {"no raw data": 1}}
+
+
+def test_media_root_can_live_outside_the_project_base(tmp_path):
+    from umucollect.config.schema import UMUCollectProjectConfig
+    from umucollect.pipeline.media import media_root_path
+
+    def config(**storage):
+        return UMUCollectProjectConfig.model_validate(
+            {"project": {"id": "t"}, "paths": {"base": "/srv/project"}, "storage": storage}
+        )
+
+    assert media_root_path(config()) == Path("/srv/project/media")  # default
+    assert media_root_path(config(media={"path": "/data/big-disk/media"})) == Path(
+        "/data/big-disk/media"
+    )
+
+    # Files go under the media root and the database keeps paths relative to it.
+    store = make_store(tmp_path)
+    media_root = tmp_path / "other-disk"
+    ref = MediaRef("instagram", "post", "p1", "image", 1, "https://cdn/1.jpg")
+    result = download_ref(
+        ref,
+        media_root=media_root,
+        run_id="R1",
+        store=store,
+        config=MediaConfig(),
+        session=FakeSession({"https://cdn/1.jpg": FakeResponse(b"jpg")}),
+    )
+
+    assert result.file_path == "instagram/post/p1/01_image.jpg"
+    assert (media_root / result.file_path).read_bytes() == b"jpg"

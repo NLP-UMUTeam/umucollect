@@ -1,7 +1,9 @@
 """
 Download media files and register them in the project database.
 
-Files are stored under {base}/media/<platform>/<owner_type>/<owner_id>/ and every file has a row
+Files are stored under <media root>/<platform>/<owner_type>/<owner_id>/, where the media root is
+`storage.media.path` of the project (by default {base}/media, but it can be another disk). Every
+file has a row
 in the `media` table (see store/sqlite.py) with its owner, role, sha256 and run id. A file is
 never kept on disk without its database row.
 
@@ -68,7 +70,7 @@ def _extension(url: str, mime: str | None) -> str:
 
 
 def _relative_path(ref: MediaRef, run_id: str) -> Path:
-    directory = Path("media") / ref.platform / ref.owner_type / ref.owner_id
+    directory = Path(ref.platform) / ref.owner_type / ref.owner_id
 
     if ref.owner_type == "account":
         # One file per distinct version; the run id tells when it was first seen.
@@ -85,7 +87,7 @@ def is_type_enabled(ref: MediaRef, config: MediaConfig) -> bool:
 def download_ref(
     ref: MediaRef,
     *,
-    base: Path,
+    media_root: Path,
     run_id: str,
     store: SQLiteStore,
     config: MediaConfig,
@@ -102,7 +104,9 @@ def download_ref(
     if ref.downloader == "yt-dlp":
         from umucollect.media.ytdlp import download_with_ytdlp
 
-        return download_with_ytdlp(ref, base=base, run_id=run_id, store=store, config=config)
+        return download_with_ytdlp(
+            ref, media_root=media_root, run_id=run_id, store=store, config=config
+        )
 
     session = session or requests.Session()
     headers = {"User-Agent": USER_AGENT}
@@ -115,7 +119,7 @@ def download_ref(
     )
 
     relative = _relative_path(ref, run_id)
-    temporary = base / relative.with_name(relative.name + ".part")
+    temporary = media_root / relative.with_name(relative.name + ".part")
     temporary.parent.mkdir(parents=True, exist_ok=True)
 
     row = {
@@ -168,7 +172,7 @@ def download_ref(
         return DownloadResult(ref.media_id, "unchanged", file_path=previous)
 
     relative = relative.with_name(relative.name + _extension(ref.url, mime))
-    temporary.replace(base / relative)
+    temporary.replace(media_root / relative)
 
     store.record_media(
         {
