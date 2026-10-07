@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from pathlib import Path
+
 import typer
 from rich import print
 from rich.panel import Panel
@@ -12,6 +16,26 @@ from umucollect.project import prepare_project
 
 app = typer.Typer(help="UMUCollect: local-first data collection toolkit.")
 
+
+def load_config_with_env(config_path: str):
+    """Load project-local environment variables and the project YAML.
+
+    The global callback loads the default .env file, usually from the repository
+    root or from the current working directory. This helper additionally loads
+    the .env file located next to the selected project YAML, if it exists.
+
+    This allows each project to keep its own credentials in:
+
+        /path/to/project/.env
+
+    while sharing the same UMUCollect installation and virtual environment.
+    """
+    config_file = Path(config_path).resolve()
+    project_env = config_file.parent / ".env"
+
+    load_dotenv(project_env)
+
+    return load_project_config(config_file)
 
 
 @app.callback()
@@ -34,7 +58,7 @@ def version():
 @app.command()
 def validate(config: str):
     """Validate a project YAML configuration."""
-    project_config = load_project_config(config)
+    project_config = load_config_with_env(config)
 
     print(
         Panel.fit(
@@ -52,7 +76,7 @@ def run(config: str):
     """Run all the steps of a project (pipeline.steps in the YAML)."""
     from umucollect.pipeline.run import StepFailed, run_pipeline
 
-    project_config = load_project_config(config)
+    project_config = load_config_with_env(config)
     steps = " -> ".join(project_config.pipeline.steps)
     typer.echo(f"Running project {project_config.project.id}: {steps}")
 
@@ -74,7 +98,7 @@ def run(config: str):
 @app.command()
 def prepare(config: str):
     """Prepare local folders for a project YAML configuration."""
-    project_config = load_project_config(config)
+    project_config = load_config_with_env(config)
     paths = prepare_project(project_config)
 
     lines = [
@@ -93,6 +117,7 @@ def prepare(config: str):
         )
     )
 
+
 @app.command("collect")
 def collect(
     config_path: str,
@@ -103,7 +128,7 @@ def collect(
         help="Run only one source by id.",
     ),
 ):
-    config = load_project_config(config_path)
+    config = load_config_with_env(config_path)
     results = collect_all_raw(config, source_id=source)
 
     for result in results:
@@ -129,7 +154,7 @@ def normalize(
     ),
 ):
     """Normalize raw runs to accounts, posts and comments: normalized/<platform>/<run_id>/."""
-    config = load_project_config(config_path)
+    config = load_config_with_env(config_path)
 
     for name, counts in normalize_all(config, run_id=run).items():
         summary = ", ".join(f"{kind}={count}" for kind, count in counts.items())
@@ -139,17 +164,28 @@ def normalize(
 @app.command("index")
 def index(
     config_path: str,
-    platform: str | None = typer.Option(None, "--platform", "-p", help="Index only one platform."),
+    platform: str | None = typer.Option(
+        None,
+        "--platform",
+        "-p",
+        help="Index only one platform.",
+    ),
     run: str | None = typer.Option(
-        None, "--run", "-r", help="Normalized run id to index. Defaults to the latest per platform."
+        None,
+        "--run",
+        "-r",
+        help="Normalized run id to index. Defaults to the latest per platform.",
     ),
 ):
     """Load normalized records into the accounts, posts and comments tables."""
-    config = load_project_config(config_path)
+    config = load_config_with_env(config_path)
 
     for name, result in index_all(config, platform=platform, run_id=run).items():
         if isinstance(result, dict):
-            result = ", ".join(f"{status}={count}" for status, count in sorted(result.items()))
+            result = ", ".join(
+                f"{status}={count}"
+                for status, count in sorted(result.items())
+            )
             result = result or "no records"
         typer.echo(f"{name}: {result}")
 
@@ -171,17 +207,16 @@ def media(
     ),
 ):
     """Download the media files referenced in the raw data and register them in SQLite."""
-    config = load_project_config(config_path)
+    config = load_config_with_env(config_path)
     results = download_all_media(config, source_id=source, run_id=run)
 
     for source_id, statuses in results.items():
-        summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
+        summary = ", ".join(
+            f"{status}={count}"
+            for status, count in sorted(statuses.items())
+        )
         typer.echo(f"{source_id}: {summary or 'no media found'}")
-
 
 
 if __name__ == "__main__":
     app()
-    
-
-

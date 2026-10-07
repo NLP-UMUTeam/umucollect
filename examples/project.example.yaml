@@ -7,6 +7,9 @@ project:
 paths:
   base: /data/umucollect-projects/umu
 
+pipeline:
+  steps: [collect, normalize, index]
+
 credentials:
   - id: yt_main
     provider: youtube
@@ -24,6 +27,7 @@ credentials:
     env: APIFY_TOKEN
 
 sources:
+  # --- Instagram ------------------------------------------------------------------------
   - id: instagram_umu_profile
     platform: instagram
     backend: apify
@@ -52,32 +56,17 @@ sources:
         resultsLimit: 10
       timeout_seconds: 300
 
+  # --- X / Twitter ----------------------------------------------------------------------
   - id: twitter_umu_posts
-    platform: twitter
-    backend: apify
+    platform: apify
+    backend: actor
     link: "https://x.com/UMU"
     credential: apify_main
     options:
       actor_id: "apidojo/tweet-scraper"
       input:
-        twitterHandles:
-          - "UMU"
+        searchTerms:
+          - "from:UMU -filter:retweets"
         maxItems: 10
-        sort: "Latest + Top"
+        sort: "Latest"
       timeout_seconds: 300
-
-normalization:
-  enabled: true
-  schema: umu_social_item
-  keep_raw: true
-
-deduplication:
-  enabled: true
-  keys:
-    - id
-
-exports:
-  - id: normalized_jsonl
-    format: jsonl
-    dataset: normalized_items
-    path: "{base}/exports/normalized_items.jsonl"
