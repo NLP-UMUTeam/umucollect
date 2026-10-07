@@ -1,4 +1,5 @@
 .venv/
+.venv*
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -12,9 +13,11 @@ build/
 *.db
 
 /data/
-outputs/
-exports/
-raw/
-media/
-normalized/
-logs/
+/outputs/
+/exports/
+/raw/
+/media/
+/normalized/
+/logs/
+context/
+projects/

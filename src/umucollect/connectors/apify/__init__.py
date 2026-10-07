@@ -9,8 +9,8 @@ from umucollect.connectors.apify.twitter import run_twitter_apify_source
 __all__ = [
     "ApifyApiError",
     "ApifyClient",
-    "run_apify_actor_source",
     "determine_instagram_result_types",
+    "run_apify_actor_source",
     "run_instagram_apify_source",
     "run_twitter_apify_source"
 ]

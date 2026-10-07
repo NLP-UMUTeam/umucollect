@@ -2,13 +2,13 @@ import typer
 from rich import print
 from rich.panel import Panel
 
-from umucollect.config.loader import load_project_config
-from umucollect.config.paths import resolve_project_paths
 from umucollect.config.env import load_dotenv
-from umucollect.project import prepare_project
+from umucollect.config.loader import load_project_config
 from umucollect.pipeline.collect import collect_all_raw
-from umucollect.pipeline.normalize import normalize_all
 from umucollect.pipeline.index import index_all
+from umucollect.pipeline.media import download_all_media
+from umucollect.pipeline.normalize import normalize_all
+from umucollect.project import prepare_project
 
 app = typer.Typer(help="UMUCollect: local-first data collection toolkit.")
 
@@ -49,9 +49,26 @@ def validate(config: str):
 
 @app.command()
 def run(config: str):
-    """Run a collection project."""
+    """Run all the steps of a project (pipeline.steps in the YAML)."""
+    from umucollect.pipeline.run import StepFailed, run_pipeline
+
     project_config = load_project_config(config)
-    typer.echo(f"Running project: {project_config.project.id}")
+    steps = " -> ".join(project_config.pipeline.steps)
+    typer.echo(f"Running project {project_config.project.id}: {steps}")
+
+    try:
+        problems = run_pipeline(project_config, echo=typer.echo)
+    except StepFailed as error:
+        typer.echo(f"STOPPED: {error}", err=True)
+        raise typer.Exit(code=1)
+
+    if problems:
+        typer.echo("Finished with problems:", err=True)
+        for problem in problems:
+            typer.echo(f"   {problem}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo("Finished: all steps OK")
 
 
 @app.command()
@@ -87,31 +104,58 @@ def collect(
     ),
 ):
     config = load_project_config(config_path)
-    paths = collect_all_raw(config, source_id=source)
+    results = collect_all_raw(config, source_id=source)
 
-    for path in paths:
-        typer.echo(f"written: {path}")
+    for result in results:
+        if result.path:
+            typer.echo(f"written: {result.path}")
+        elif result.skipped:
+            typer.echo(f"skipped {result.source_id}: {result.skipped}")
+        else:
+            typer.echo(f"ERROR {result.source_id}: {result.error}", err=True)
+
+    if any(result.error for result in results):
+        raise typer.Exit(code=1)
 
 
 @app.command("normalize")
 def normalize(
     config_path: str,
-    source: str | None = typer.Option(
+    run: str | None = typer.Option(
         None,
-        "--source",
-        "-s",
-        help="Run only one source by id.",
+        "--run",
+        "-r",
+        help="Raw run id to normalize. Defaults to the latest run of each source.",
     ),
 ):
+    """Normalize raw runs to accounts, posts and comments: normalized/<platform>/<run_id>/."""
     config = load_project_config(config_path)
-    paths = normalize_all(config, source_id=source)
 
-    for path in paths:
-        typer.echo(f"written: {path}")
+    for name, counts in normalize_all(config, run_id=run).items():
+        summary = ", ".join(f"{kind}={count}" for kind, count in counts.items())
+        typer.echo(f"{name}: {summary}")
 
 
 @app.command("index")
 def index(
+    config_path: str,
+    platform: str | None = typer.Option(None, "--platform", "-p", help="Index only one platform."),
+    run: str | None = typer.Option(
+        None, "--run", "-r", help="Normalized run id to index. Defaults to the latest per platform."
+    ),
+):
+    """Load normalized records into the accounts, posts and comments tables."""
+    config = load_project_config(config_path)
+
+    for name, result in index_all(config, platform=platform, run_id=run).items():
+        if isinstance(result, dict):
+            result = ", ".join(f"{status}={count}" for status, count in sorted(result.items()))
+            result = result or "no records"
+        typer.echo(f"{name}: {result}")
+
+
+@app.command("media")
+def media(
     config_path: str,
     source: str | None = typer.Option(
         None,
@@ -119,11 +163,21 @@ def index(
         "-s",
         help="Run only one source by id.",
     ),
+    run: str | None = typer.Option(
+        None,
+        "--run",
+        "-r",
+        help="Raw run id to read media URLs from. Defaults to the latest run.",
+    ),
 ):
+    """Download the media files referenced in the raw data and register them in SQLite."""
     config = load_project_config(config_path)
-    total = index_all(config, source_id=source)
+    results = download_all_media(config, source_id=source, run_id=run)
 
-    typer.echo(f"indexed: {total} items")
+    for source_id, statuses in results.items():
+        summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
+        typer.echo(f"{source_id}: {summary or 'no media found'}")
+
 
 
 if __name__ == "__main__":

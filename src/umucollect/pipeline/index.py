@@ -1,59 +1,55 @@
+"""
+`umucollect index`: load normalized runs into the project SQLite database.
+"""
+
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
-from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
+from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.io.json import read_jsonl
-from umucollect.store import SQLiteItemStore
-from umucollect.pipeline.sources import select_sources
-
-
-def _format_path(template: str, base: str) -> Path:
-    return Path(template.format(base=base))
-
-
-def _database_path(config: UMUCollectProjectConfig) -> Path:
-    base = config.paths.base
-    return _format_path(config.storage.database.path, base=base)
-
-
-def _normalized_source_path(
-    config: UMUCollectProjectConfig,
-    source: SourceConfig,
-) -> Path:
-    base = config.paths.base
-    normalized_root = _format_path(config.storage.normalized.path, base=base)
-    return normalized_root / source.id / "items.jsonl"
-
-
-def index_source(
-    config: UMUCollectProjectConfig,
-    source: SourceConfig,
-) -> int:
-    """Index one normalized source into the project SQLite memory."""
-    input_path = _normalized_source_path(config, source)
-
-    rows = read_jsonl(input_path)
-
-    store = SQLiteItemStore(_database_path(config))
-    store.init()
-    return store.upsert_items(rows)
+from umucollect.pipeline.normalize import (
+    PLATFORMS,
+    RECORD_FILES,
+    list_platform_runs,
+    normalized_root,
+)
+from umucollect.pipeline.runs import resolve_run_id
+from umucollect.store import SQLiteStore
 
 
 def index_all(
     config: UMUCollectProjectConfig,
     *,
-    source_id: str | None = None,
-) -> int:
-    """Index normalized sources into the project SQLite memory."""
-    total = 0
-
-    store = SQLiteItemStore(_database_path(config))
+    platform: str | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Load normalized runs (the latest per platform by default) into the SQLite tables."""
+    store = SQLiteStore(Path(config.storage.database.path.format(base=config.paths.base)))
     store.init()
 
-    for source in select_sources(config, source_id):
-        input_path = _normalized_source_path(config, source)
-        rows = read_jsonl(input_path)
-        total += store.upsert_items(rows)
+    results: dict[str, Any] = {}
 
-    return total
+    for name in (platform,) if platform else PLATFORMS:
+        runs = list_platform_runs(config, name)
+        if not runs or (run_id is not None and run_id not in runs):
+            continue
+
+        platform_run = resolve_run_id(runs, run_id, source_id=name)
+        directory = normalized_root(config) / name / platform_run
+        statuses: Counter = Counter()
+
+        # Accounts and posts before comments, so comments can be linked to their posts.
+        for filename in RECORD_FILES.values():
+            for record in read_jsonl(directory / filename):
+                statuses[store.upsert(record)] += 1
+
+        results[f"{name}/{platform_run}"] = dict(statuses)
+
+    linked = store.link_comments_to_posts()
+    if linked:
+        results["comments linked to their post by URL"] = linked
+
+    return results

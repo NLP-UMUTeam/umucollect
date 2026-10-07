@@ -60,6 +60,7 @@ class MediaTypesConfig(BaseModel):
     images: bool = True
     videos: bool = False
     audio: bool = False
+    subtitles: bool = True
 
 
 class MediaLimitsConfig(BaseModel):
@@ -67,10 +68,20 @@ class MediaLimitsConfig(BaseModel):
     max_total_size_gb: int | None = None
 
 
+class YtDlpConfig(BaseModel):
+    # Highest video resolution to download (None = best available).
+    max_height: int | None = 1080
+    # Subtitle languages (regular expressions); ".*-orig" is the original-language auto caption.
+    subtitle_langs: list[str] = Field(default_factory=lambda: ["es", "eu", "en", ".*-orig"])
+    # Connect over IPv4 only (avoids long IPv6 timeouts on some servers).
+    force_ipv4: bool = True
+
+
 class MediaConfig(BaseModel):
     mode: Literal["none", "metadata", "cache", "archive"] = "metadata"
     types: MediaTypesConfig = Field(default_factory=MediaTypesConfig)
     limits: MediaLimitsConfig = Field(default_factory=MediaLimitsConfig)
+    ytdlp: YtDlpConfig = Field(default_factory=YtDlpConfig)
 
 
 class CredentialConfig(BaseModel):
@@ -119,6 +130,16 @@ class ExportConfig(BaseModel):
     target: dict | None = None
 
 
+PipelineStep = Literal["collect", "media", "normalize", "index"]
+
+
+class PipelineConfig(BaseModel):
+    # Steps run in order by `umucollect run`; the run stops at the first failing step.
+    steps: list[PipelineStep] = Field(
+        default_factory=lambda: ["collect", "media", "normalize", "index"]
+    )
+
+
 class UMUCollectProjectConfig(BaseModel):
     project: ProjectConfig
     paths: PathConfig = Field(default_factory=PathConfig)
@@ -129,3 +150,4 @@ class UMUCollectProjectConfig(BaseModel):
     normalization: NormalizationConfig = Field(default_factory=NormalizationConfig)
     deduplication: DeduplicationConfig = Field(default_factory=DeduplicationConfig)
     exports: list[ExportConfig] = Field(default_factory=list)
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)

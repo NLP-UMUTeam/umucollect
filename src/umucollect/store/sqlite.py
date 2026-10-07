@@ -1,19 +1,183 @@
+"""
+SQLite project database.
+
+Tables:
+
+- accounts, posts, comments: latest version of each normalized record (by id), with the main
+  fields as columns for easy queries and the whole record in data_json.
+- snapshots: one row per record, run and source, with the values that change over time
+  (followers, likes, views...). This is the history across collection runs.
+- media: one row per downloaded file (or failed/skipped download), linked to its owner
+  (account, post or comment) and to its path under {base}/media/.
+
+Indexing the same run twice does not count it twice (the stored data is refreshed); indexing an
+older run after a newer one does not overwrite the newer data.
+"""
+
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+RECORD_TABLES: dict[str, dict[str, Any]] = {
+    "account": {
+        "table": "accounts",
+        "columns": [
+            "platform",
+            "account_id",
+            "handle",
+            "display_name",
+            "followers",
+            "following",
+            "posts_count",
+            "total_likes",
+            "total_views",
+            "created_at",
+        ],
+    },
+    "post": {
+        "table": "posts",
+        "columns": [
+            "platform",
+            "post_id",
+            "url",
+            "author_id",
+            "author_handle",
+            "created_at",
+            "post_type",
+            "title",
+            "text_raw",
+            "likes",
+            "comments",
+            "shares",
+            "views",
+        ],
+    },
+    "comment": {
+        "table": "comments",
+        "columns": [
+            "platform",
+            "comment_id",
+            "post_id",
+            "post_url",
+            "parent_comment_id",
+            "depth",
+            "author_id",
+            "author_handle",
+            "created_at",
+            "text_raw",
+            "likes",
+            "replies_count",
+        ],
+    },
+}
 
-class SQLiteItemStore:
-    """SQLite-backed item memory for UMUCollect projects.
+METRIC_COLUMNS = {"likes", "comments", "shares", "views"}
+INTEGER_COLUMNS = METRIC_COLUMNS | {
+    "followers",
+    "following",
+    "posts_count",
+    "total_likes",
+    "total_views",
+    "depth",
+    "replies_count",
+}
 
-    Items are deduplicated by their normalized `id`.
-    Repeated sightings update `last_seen_at` and increment `seen_count`.
+MEDIA_COLUMNS = [
+    "media_id",
+    "platform",
+    "owner_type",
+    "owner_id",
+    "role",
+    "position",
+    "source_url",
+    "alt_text",
+    "file_path",
+    "sha256",
+    "size_bytes",
+    "mime",
+    "run_id",
+    "downloaded_at",
+    "status",
+    "error",
+]
+
+OTHER_SCHEMA = [
     """
+    CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(platform, post_id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS snapshots (
+        record_id TEXT NOT NULL,
+        record_type TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        metrics_json TEXT,
+        PRIMARY KEY (record_id, run_id, source_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS media (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        owner_type TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        source_url TEXT,
+        alt_text TEXT,
+        file_path TEXT,
+        sha256 TEXT,
+        size_bytes INTEGER,
+        mime TEXT,
+        run_id TEXT NOT NULL,
+        downloaded_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_media_owner ON media(platform, owner_type, owner_id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_media_media_id ON media(media_id)
+    """,
+]
 
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _column_value(record: dict[str, Any], column: str) -> Any:
+    if record["record_type"] == "post" and column in METRIC_COLUMNS:
+        return (record.get("metrics") or {}).get(column)
+    return record.get(column)
+
+
+def _snapshot(record: dict[str, Any]) -> dict[str, Any]:
+    """Values that change over time, stored per run in `snapshots`."""
+    if record["record_type"] == "account":
+        keys = [
+            "followers",
+            "following",
+            "posts_count",
+            "total_likes",
+            "total_views",
+            "talking_about",
+        ]
+        return {key: record.get(key) for key in keys}
+    if record["record_type"] == "post":
+        return record.get("metrics") or {}
+    return {"likes": record.get("likes"), "replies_count": record.get("replies_count")}
+
+
+class SQLiteStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
 
@@ -25,173 +189,156 @@ class SQLiteItemStore:
 
     def init(self) -> None:
         with self.connect() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS items (
-                    id TEXT PRIMARY KEY,
-                    platform TEXT NOT NULL,
-                    source_id TEXT NOT NULL,
-                    type TEXT,
-                    provider_id TEXT,
-                    url TEXT,
-                    title TEXT,
-                    description TEXT,
-                    published_at TEXT,
-                    first_seen_at TEXT NOT NULL,
-                    last_seen_at TEXT NOT NULL,
-                    seen_count INTEGER NOT NULL DEFAULT 1,
-                    data_json TEXT NOT NULL
+            for spec in RECORD_TABLES.values():
+                columns = ",\n".join(
+                    f"{column} {'INTEGER' if column in INTEGER_COLUMNS else 'TEXT'}"
+                    for column in spec["columns"]
                 )
-                """
-            )
+                connection.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {spec["table"]} (
+                        id TEXT PRIMARY KEY,
+                        {columns},
+                        first_seen_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        seen_count INTEGER NOT NULL DEFAULT 1,
+                        data_json TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{spec['table']}_platform "
+                    f"ON {spec['table']}(platform)"
+                )
 
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_items_platform
-                ON items(platform)
-                """
-            )
+            for statement in OTHER_SCHEMA:
+                connection.execute(statement)
 
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_items_source_id
-                ON items(source_id)
-                """
-            )
+    # --- Normalized records ---------------------------------------------------------------
 
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_items_published_at
-                ON items(published_at)
-                """
-            )
+    def upsert(self, record: dict[str, Any]) -> str:
+        """Insert or update one record. Returns inserted | updated | older | refreshed.
 
-    def upsert_item(
-        self,
-        item: dict[str, Any],
-        *,
-        seen_at: str | None = None,
-    ) -> None:
-        item_id = item["id"]
-        now = seen_at or _utc_now_iso()
-
-        data_json = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        Indexing a run that was already indexed (e.g. after fixing a normalizer) refreshes the
+        stored data of that run without counting it as a new sighting.
+        """
+        spec = RECORD_TABLES[record["record_type"]]
+        table, columns = spec["table"], spec["columns"]
+        collection = record.get("collection") or {}
+        run_id = collection.get("run_id") or "unknown"
+        source_id = collection.get("source_id") or "unknown"
+        seen_at = collection.get("collected_at") or _utc_now_iso()
+        data_json = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        snapshot_json = json.dumps(_snapshot(record), ensure_ascii=False, sort_keys=True)
 
         with self.connect() as connection:
+            inserted = connection.execute(
+                """
+                INSERT OR IGNORE INTO snapshots
+                    (record_id, record_type, run_id, source_id, observed_at, metrics_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (record["id"], record["record_type"], run_id, source_id, seen_at, snapshot_json),
+            ).rowcount
+
             existing = connection.execute(
-                "SELECT id FROM items WHERE id = ?",
-                (item_id,),
+                f"SELECT last_seen_at FROM {table} WHERE id = ?", (record["id"],)
             ).fetchone()
+
+            values = [_column_value(record, column) for column in columns]
+
+            if not inserted:
+                connection.execute(
+                    "UPDATE snapshots SET metrics_json = ? "
+                    "WHERE record_id = ? AND run_id = ? AND source_id = ?",
+                    (snapshot_json, record["id"], run_id, source_id),
+                )
+                if existing is not None and seen_at >= existing["last_seen_at"]:
+                    assignments = ", ".join(f"{column} = ?" for column in columns)
+                    connection.execute(
+                        f"UPDATE {table} SET {assignments}, data_json = ? WHERE id = ?",
+                        [*values, data_json, record["id"]],
+                    )
+                return "refreshed"
 
             if existing is None:
                 connection.execute(
-                    """
-                    INSERT INTO items (
-                        id,
-                        platform,
-                        source_id,
-                        type,
-                        provider_id,
-                        url,
-                        title,
-                        description,
-                        published_at,
-                        first_seen_at,
-                        last_seen_at,
-                        seen_count,
-                        data_json
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        item_id,
-                        item.get("platform"),
-                        item.get("source_id"),
-                        item.get("type"),
-                        item.get("provider_id"),
-                        item.get("url"),
-                        item.get("title"),
-                        item.get("description"),
-                        item.get("published_at"),
-                        now,
-                        now,
-                        1,
-                        data_json,
-                    ),
+                    f"INSERT INTO {table} (id, {', '.join(columns)}, first_seen_at, last_seen_at, "
+                    f"seen_count, data_json) VALUES ({', '.join('?' * (len(columns) + 5))})",
+                    [record["id"], *values, seen_at, seen_at, 1, data_json],
                 )
-            else:
+                return "inserted"
+
+            if seen_at < existing["last_seen_at"]:
                 connection.execute(
-                    """
-                    UPDATE items
-                    SET
-                        platform = ?,
-                        source_id = ?,
-                        type = ?,
-                        provider_id = ?,
-                        url = ?,
-                        title = ?,
-                        description = ?,
-                        published_at = ?,
-                        last_seen_at = ?,
-                        seen_count = seen_count + 1,
-                        data_json = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        item.get("platform"),
-                        item.get("source_id"),
-                        item.get("type"),
-                        item.get("provider_id"),
-                        item.get("url"),
-                        item.get("title"),
-                        item.get("description"),
-                        item.get("published_at"),
-                        now,
-                        data_json,
-                        item_id,
-                    ),
+                    f"UPDATE {table} SET first_seen_at = MIN(first_seen_at, ?), "
+                    f"seen_count = seen_count + 1 WHERE id = ?",
+                    (seen_at, record["id"]),
                 )
+                return "older"
 
-    def upsert_items(
-        self,
-        items: list[dict[str, Any]],
-        *,
-        seen_at: str | None = None,
-    ) -> int:
-        for item in items:
-            self.upsert_item(item, seen_at=seen_at)
+            assignments = ", ".join(f"{column} = ?" for column in columns)
+            connection.execute(
+                f"UPDATE {table} SET {assignments}, last_seen_at = ?, "
+                f"seen_count = seen_count + 1, data_json = ? WHERE id = ?",
+                [*values, seen_at, data_json, record["id"]],
+            )
+            return "updated"
 
-        return len(items)
-
-    def count_items(self) -> int:
+    def link_comments_to_posts(self) -> int:
+        """Fill post_id of comments that only know their post URL (Instagram, Facebook)."""
+        post_by_url = """
+            SELECT p.post_id FROM posts p
+            WHERE p.platform = comments.platform
+              AND rtrim(p.url, '/') = rtrim(comments.post_url, '/')
+        """
         with self.connect() as connection:
-            row = connection.execute("SELECT COUNT(*) AS count FROM items").fetchone()
-            return int(row["count"])
+            cursor = connection.execute(
+                f"""
+                UPDATE comments
+                SET post_id = ({post_by_url}),
+                    data_json = json_set(data_json, '$.post_id', ({post_by_url}))
+                WHERE post_id IS NULL
+                  AND post_url IS NOT NULL
+                  AND EXISTS ({post_by_url})
+                """
+            )
+            return cursor.rowcount
 
-    def get_item(self, item_id: str) -> dict[str, Any] | None:
+    # --- Media files ----------------------------------------------------------------------
+
+    def record_media(self, row: dict[str, Any]) -> None:
+        """Register a media download attempt.
+
+        A successful download replaces earlier failed or skipped attempts for the same media id;
+        a failed or skipped attempt replaces earlier failed or skipped ones. Rows with a file
+        (status ok) are never removed.
+        """
+        with self.connect() as connection:
+            connection.execute(
+                "DELETE FROM media WHERE media_id = ? AND status != 'ok'",
+                (row["media_id"],),
+            )
+            connection.execute(
+                f"INSERT INTO media ({', '.join(MEDIA_COLUMNS)}) "
+                f"VALUES ({', '.join('?' * len(MEDIA_COLUMNS))})",
+                [row.get(column) for column in MEDIA_COLUMNS],
+            )
+
+    def has_media_file(self, media_id: str) -> bool:
         with self.connect() as connection:
             row = connection.execute(
-                "SELECT data_json FROM items WHERE id = ?",
-                (item_id,),
+                "SELECT 1 FROM media WHERE media_id = ? AND status = 'ok' LIMIT 1",
+                (media_id,),
             ).fetchone()
+            return row is not None
 
-        if row is None:
-            return None
-
-        return json.loads(row["data_json"])
-
-    def get_seen_count(self, item_id: str) -> int | None:
+    def find_media_file(self, media_id: str, sha256: str) -> str | None:
+        """Return the stored file path of this exact content for this media id, if any."""
         with self.connect() as connection:
             row = connection.execute(
-                "SELECT seen_count FROM items WHERE id = ?",
-                (item_id,),
+                "SELECT file_path FROM media "
+                "WHERE media_id = ? AND sha256 = ? AND status = 'ok' LIMIT 1",
+                (media_id, sha256),
             ).fetchone()
-
-        if row is None:
-            return None
-
-        return int(row["seen_count"])
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+            return None if row is None else row["file_path"]

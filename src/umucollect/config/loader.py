@@ -18,7 +18,7 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
         data = yaml.safe_load(handle) or {}
 
     if not isinstance(data, dict):
-        raise ValueError(f"Config file must contain a YAML mapping: {config_path}")
+        raise ValueError(f"Config file must contain a YAML mapping: {config_path}")  # noqa: TRY004
 
     return data
 

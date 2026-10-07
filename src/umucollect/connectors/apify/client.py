@@ -4,7 +4,6 @@ from typing import Any
 
 import requests
 
-
 APIFY_API_BASE_URL = "https://api.apify.com/v2"
 
 
@@ -55,6 +54,35 @@ class ApifyClient:
         if not response.ok:
             raise ApifyApiError(
                 f"Apify API request failed with status "
+                f"{response.status_code}: {response.text}"
+            )
+
+        data = response.json()
+
+        if not isinstance(data, list):
+            raise ApifyApiError(
+                f"Expected Apify dataset items list, got {type(data).__name__}"
+            )
+
+        return data
+
+    def get_dataset_items_by_url(
+        self,
+        url: str,
+        *,
+        timeout_seconds: int = 120,
+    ) -> list[dict[str, Any]]:
+        """Read all items of a dataset given its API URL (e.g. an Actor's commentsDatasetUrl)."""
+        response = requests.get(
+            url,
+            params={"format": "json", "clean": "true"},
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=timeout_seconds,
+        )
+
+        if not response.ok:
+            raise ApifyApiError(
+                f"Apify dataset request failed with status "
                 f"{response.status_code}: {response.text}"
             )
 

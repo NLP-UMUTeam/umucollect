@@ -1,5 +1,5 @@
-from umucollect.store.sqlite import SQLiteItemStore
+from umucollect.store.sqlite import SQLiteStore
 
 __all__ = [
-    "SQLiteItemStore",
+    "SQLiteStore",
 ]
