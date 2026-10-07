@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Run a UMUCollect project (collect -> media -> normalize -> index) and keep a dated log.
+# Run a UMUCollect project and keep a dated log.
 #
 # Usage:
 #   scripts/daily_collect.sh <project.yaml>
 #
-# Example crontab line (every day at 06:00):
-#   0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/bbklive.yaml
+# Example crontab line, every day at 06:00:
+#   0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/project.yaml
 #
-# - Uses the virtual environment in <repo>/.venv (or $UMUCOLLECT_VENV) and the .env of the repo.
-# - The log goes to <paths.base>/logs/daily_collect_<date>.log of the project.
-# - Two runs of the same project never overlap: if one is still running, the new one exits.
-# - The exit code is the one of `umucollect run` (1 if any source failed), so cron can report it.
+# Notes:
+# - Uses the virtual environment in <repo>/.venv, unless UMUCOLLECT_VENV is set.
+# - Runs from the repository root so the project .env file can be loaded.
+# - Logs are written to <paths.base>/logs/ for the selected project.
+# - A lock file prevents overlapping runs for the same project.
+# - The script exits with the same status code as `umucollect run`.
 
 set -euo pipefail
 
@@ -23,34 +25,53 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="$(realpath "$1")"
 VENV="${UMUCOLLECT_VENV:-$REPO_DIR/.venv}"
 
-# Run from the repo so that `umucollect` finds the .env file with the credentials.
+if [[ ! -f "$CONFIG" ]]; then
+  echo "Project config not found: $CONFIG" >&2
+  exit 2
+fi
+
+if [[ ! -x "$VENV/bin/python" || ! -x "$VENV/bin/umucollect" ]]; then
+  echo "Virtual environment not found or incomplete: $VENV" >&2
+  echo "Expected: $VENV/bin/python and $VENV/bin/umucollect" >&2
+  exit 2
+fi
+
+# Run from the repository root so relative paths and .env resolution are stable.
 cd "$REPO_DIR"
 
 BASE="$("$VENV/bin/python" -c '
 import sys
 from umucollect.config.loader import load_project_config
-print(load_project_config(sys.argv[1]).paths.base)
+
+config = load_project_config(sys.argv[1])
+print(config.paths.base)
 ' "$CONFIG")"
 
 LOG_DIR="$BASE/logs"
 mkdir -p "$LOG_DIR"
+
 LOG_FILE="$LOG_DIR/daily_collect_$(date +%Y%m%d_%H%M%S).log"
 
 exec 9>"$LOG_DIR/.daily_collect.lock"
 if ! flock -n 9; then
-  echo "$(date -Iseconds) another run of $CONFIG is still in progress; skipping" >> "$LOG_FILE"
+  echo "$(date -Iseconds) another run is still in progress; skipping" >> "$LOG_FILE"
   exit 0
 fi
 
 status=0
+
 {
   echo "=== UMUCollect daily run ==="
   echo "started_at=$(date -Iseconds)"
+  echo "repo=$REPO_DIR"
   echo "config=$CONFIG"
   echo "base=$BASE"
+  echo "venv=$VENV"
+  echo "python=$("$VENV/bin/python" --version)"
   echo
 
   "$VENV/bin/umucollect" run "$CONFIG" || status=$?
+
   echo
 
   if command -v sqlite3 >/dev/null && [[ -f "$BASE/db.sqlite" ]]; then
@@ -63,7 +84,8 @@ status=0
       FROM posts p
       GROUP BY platform
       ORDER BY platform;
-    "
+    " || echo "warning: could not generate SQLite summary"
+
     echo
   fi
 

@@ -1,0 +1,83 @@
+project:
+  id: umu
+  name: UMU Social Media Project
+  description: Social media collection project for Universidad de Murcia.
+  timezone: Europe/Madrid
+
+paths:
+  base: /data/umucollect-projects/umu
+
+credentials:
+  - id: yt_main
+    provider: youtube
+    type: api_key
+    env: YOUTUBE_API_KEY
+
+  - id: yt_backup
+    provider: youtube
+    type: api_key
+    env: YOUTUBE_API_KEY_BACKUP
+
+  - id: apify_main
+    provider: apify
+    type: api_token
+    env: APIFY_TOKEN
+
+sources:
+  - id: instagram_umu_profile
+    platform: instagram
+    backend: apify
+    link: "https://www.instagram.com/umu/"
+    credential: apify_main
+    options:
+      actor_id: "apify/instagram-scraper"
+      input:
+        directUrls:
+          - "https://www.instagram.com/umu/"
+        resultsType: details
+        resultsLimit: 1
+      timeout_seconds: 300
+
+  - id: instagram_umu_posts
+    platform: instagram
+    backend: apify
+    link: "https://www.instagram.com/umu/"
+    credential: apify_main
+    options:
+      actor_id: "apify/instagram-scraper"
+      input:
+        directUrls:
+          - "https://www.instagram.com/umu/"
+        resultsType: posts
+        resultsLimit: 10
+      timeout_seconds: 300
+
+  - id: twitter_umu_posts
+    platform: twitter
+    backend: apify
+    link: "https://x.com/UMU"
+    credential: apify_main
+    options:
+      actor_id: "apidojo/tweet-scraper"
+      input:
+        twitterHandles:
+          - "UMU"
+        maxItems: 10
+        sort: "Latest + Top"
+      timeout_seconds: 300
+
+normalization:
+  enabled: true
+  schema: umu_social_item
+  keep_raw: true
+
+deduplication:
+  enabled: true
+  keys:
+    - id
+
+exports:
+  - id: normalized_jsonl
+    format: jsonl
+    dataset: normalized_items
+    path: "{base}/exports/normalized_items.jsonl"
