@@ -12,7 +12,9 @@
 # - Runs from the repository root so the project .env file can be loaded.
 # - Logs are written to <paths.base>/logs/ for the selected project.
 # - A lock file prevents overlapping runs for the same project.
-# - After the run, `umucollect stats` writes a summary of the project to the log.
+# - After the run, `umucollect stats` writes a summary of the project to the log and to
+#   <paths.base>/stats/ (stats.txt, stats.json, stats.csv), overwritten every run so a web page
+#   can link to it.
 # - The script exits with the same status code as `umucollect run`.
 
 set -euo pipefail
@@ -59,6 +61,18 @@ if ! flock -n 9; then
   exit 0
 fi
 
+STATS_DIR="$BASE/stats"
+mkdir -p "$STATS_DIR"
+
+# Write `umucollect stats` in a format to a file, replacing it only if it succeeds, so a web page
+# linked to <base>/stats/ never sees a half-written file.
+write_stats() {
+  local format="$1" target="$2"
+  COLUMNS=160 "$VENV/bin/umucollect" stats "$CONFIG" --format "$format" > "$target.tmp" \
+    && mv "$target.tmp" "$target" \
+    || { rm -f "$target.tmp"; return 1; }
+}
+
 status=0
 
 {
@@ -76,8 +90,14 @@ status=0
   echo
 
   # Summary of the project after this run: totals, new items, coverage, cost and last run.
-  COLUMNS=160 "$VENV/bin/umucollect" stats "$CONFIG" \
-    || echo "warning: could not generate the stats summary"
+  # Written to the log and, overwritten every run, to <base>/stats/ (stats.txt, .json, .csv).
+  if write_stats table "$STATS_DIR/stats.txt"; then
+    cat "$STATS_DIR/stats.txt"
+  else
+    echo "warning: could not generate the stats summary"
+  fi
+  write_stats json "$STATS_DIR/stats.json" || echo "warning: could not write stats.json"
+  write_stats csv "$STATS_DIR/stats.csv" || echo "warning: could not write stats.csv"
   echo
 
   echo "exit_code=$status"

@@ -127,7 +127,8 @@ umucollect export <yaml> --dataset comments --format jsonl \
 
 `scripts/daily_collect.sh <project.yaml>` runs `umucollect run` with the repo's `.venv` and
 `.env`, writes a dated log to `<paths.base>/logs/` ending with the `umucollect stats` summary,
-never lets two runs of the same project overlap, and returns the exit code of `run`. Example
+also saves that summary to `<paths.base>/stats/` (`stats.txt`, `stats.json`, `stats.csv`,
+overwritten every run, so a web page can link to the folder), never lets two runs of the same project overlap, and returns the exit code of `run`. Example
 crontab line:
 
 ```text
