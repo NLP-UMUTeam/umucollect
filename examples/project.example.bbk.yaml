@@ -37,6 +37,12 @@ media:
 pipeline:
   steps: [collect, media, normalize, index]   # add `export` to write the exports below on every run
 
+normalization:
+  profile: standard        # minimal | standard (default) | full
+  # fields:                # optional whitelist / blacklist per record type, e.g.:
+  #   post:    {exclude: [music, tagged_users]}
+  #   comment: {include: [text_raw, likes, author_handle, created_at]}
+
 exports:
   - id: posts
     format: csv

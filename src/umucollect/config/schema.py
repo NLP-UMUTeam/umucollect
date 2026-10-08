@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ProjectConfig(BaseModel):
@@ -109,11 +109,38 @@ class SourceConfig(BaseModel):
     params: dict = Field(default_factory=dict)
 
 
+class FieldRule(BaseModel):
+    # Whitelist: keep only these fields (plus the core ids and links). Dotted paths allowed.
+    include: list[str] | None = None
+    # Blacklist: remove these fields. Dotted paths allowed (e.g. metrics.saves).
+    exclude: list[str] | None = None
+
+
 class NormalizationConfig(BaseModel):
+    """Which fields of the normalized records are kept (see umucollect/normalize/fields.py)."""
+
     enabled: bool = True
     schema_name: str = Field(default="umu_social_item", alias="schema")
-    keep_raw: bool = True
+    # minimal: fields for stats and exports; standard: all common fields + extra, no raw;
+    # full: also the original raw item.
+    profile: Literal["minimal", "standard", "full"] = "standard"
+    # Override the profile for the raw item and the platform-specific fields (None: profile).
+    keep_raw: bool | None = None
+    keep_extra: bool | None = None
+    fields: dict[Literal["account", "post", "comment"], FieldRule] = Field(default_factory=dict)
     export_schemaorg_blogposting: bool = False
+
+    @model_validator(mode="after")
+    def _known_fields(self) -> NormalizationConfig:
+        from umucollect.normalize.fields import check_field, check_not_core
+
+        for record_type, rule in self.fields.items():
+            for path in rule.include or []:
+                check_field(record_type, path)
+            for path in rule.exclude or []:
+                check_field(record_type, path)
+                check_not_core(record_type, path)
+        return self
 
 
 class DeduplicationConfig(BaseModel):

@@ -22,7 +22,8 @@ A project is described in a YAML file and run with a single command.
   registered in the database and linked to its account or post. Full YouTube videos are
   downloaded with `yt-dlp`; separate Facebook video and audio tracks are merged with ffmpeg.
 * Common format for accounts, posts and comments of every platform, with comment threads
-  (replies linked to their parent).
+  (replies linked to their parent). Which fields are kept is configurable in the YAML (profiles,
+  whitelist / blacklist of fields); the raw data always keeps everything.
 * Metric history: every run stores a snapshot of followers, likes, views, etc.
 * Statistics from the console (`umucollect stats`): totals, what is new, coverage of comments and
   media, Apify cost per platform/source, evolution over time and top content.
@@ -262,14 +263,47 @@ versions (`raw/<source_id>/<platform>_raw.json`) are read as the run `legacy`.
 | `media` | Downloaded files: owner, role, path (relative to `storage.media.path`), sha256, run id, status. |
 
 Records have ids like `instagram:post:<id>`, a `platform` column, the main fields as columns and
-the whole record in `data_json` (common fields, platform-specific fields in `extra`, and the raw
-item in `raw`). Rules: dates in UTC ISO 8601; `null` only when the platform does not provide a
+the whole record in `data_json` (the fields kept by the `normalization:` block, see below). Rules: dates in UTC ISO 8601; `null` only when the platform does not provide a
 value (a real 0 stays 0); counters given as text are converted to numbers.
 
 ```bash
 sqlite3 -header -column /data/umucollect-projects/bbklive/db.sqlite \
   "select platform, handle, followers from accounts order by followers desc"
 ```
+
+## Normalization
+
+`normalize` turns the raw data into accounts, posts and comments with common fields. The
+`normalization:` block of the YAML decides which fields are kept in `normalized/` and in the
+database; the raw files always keep everything, so a field can be brought back by changing the
+YAML and normalizing again.
+
+```yaml
+normalization:
+  profile: standard        # minimal | standard (default) | full
+  keep_raw: false          # optional, overrides the profile
+  keep_extra: true         # optional, overrides the profile
+  fields:                  # optional, per record type: account, post, comment
+    post:    {include: [text_raw, created_at, author_handle, metrics.likes]}   # whitelist
+    comment: {exclude: [author_name, mentions, extra]}                         # blacklist
+```
+
+| Profile | Keeps |
+|---|---|
+| `full` | Every common field, `extra` (platform-specific fields) and `raw` (the original item). |
+| `standard` | Every common field and `extra`, without `raw` (it is already in `raw/`). Default. |
+| `minimal` | What statistics and exports use: text, dates, author, main metrics and media links. |
+
+- `include` (whitelist): keep only these fields. `exclude` (blacklist): remove these fields. They
+  are applied after the profile, per record type, and accept dotted paths inside dict fields
+  (`metrics.likes`, `extra.isPinned`).
+- Ids and links between records (`id`, `platform`, native ids, `post_id`, `post_url`,
+  `parent_comment_id`, `depth`, `collection`, and `url` of posts) are always kept: deduplication,
+  indexing and linking comments to their posts need them. `umucollect validate` rejects unknown
+  fields and attempts to exclude these.
+
+On the BBK Live example, normalized files take 588 KB with `full`, 268 KB with `standard` and
+120 KB with `minimal` (raw data: 484 KB).
 
 ## Credentials
 
