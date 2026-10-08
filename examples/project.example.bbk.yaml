@@ -39,9 +39,9 @@ pipeline:
 
 normalization:
   profile: standard        # minimal | standard (default) | full
-  # fields:                # optional whitelist / blacklist per record type, e.g.:
-  #   post:    {exclude: [music, tagged_users]}
-  #   comment: {include: [text_raw, likes, author_handle, created_at]}
+  # fields:                # optional, per record type (account, post, comment), e.g.:
+  #   post:    {add: [hashtags], exclude: [music, tagged_users]}   # profile + these - these
+  #   comment: {include: [text_raw, likes, author_handle, created_at]}  # only these
 
 exports:
   - id: posts

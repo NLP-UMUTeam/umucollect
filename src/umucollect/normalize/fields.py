@@ -8,7 +8,7 @@ database.
       keep_raw: false          # optional: overrides the profile
       keep_extra: true         # optional: overrides the profile
       fields:                  # optional, per record type: account, post, comment
-        post:    {exclude: [music, tagged_users, metrics.saves]}
+        post:    {add: [hashtags, location], exclude: [metrics.saves]}
         comment: {include: [text_raw, likes, author_handle, created_at]}
 
 Profiles:
@@ -18,9 +18,11 @@ Profiles:
   media links), without `extra` nor `raw`.
 
 Rules, applied in this order:
-1. `include` (whitelist): keep only these fields (plus the core); otherwise, the profile.
-2. `keep_raw` / `keep_extra`, if set, add or remove `raw` / `extra`.
-3. `exclude` (blacklist): remove these fields.
+1. `include` (whitelist): keep only these fields (plus the core), ignoring the profile;
+   otherwise, the fields of the profile.
+2. `add`: add these fields to the profile (e.g. `minimal` plus `hashtags`).
+3. `keep_raw` / `keep_extra`, if set, add or remove `raw` / `extra`.
+4. `exclude` (blacklist): remove these fields.
 
 Fields can be dotted paths inside dict fields (`metrics.likes`, `extra.isPinned`). The core
 fields (ids, links between records, `collection`) are always kept: deduplication, indexing and
@@ -178,6 +180,10 @@ def apply_field_policy(record: dict[str, Any], normalization: Any) -> dict[str, 
             result = dict(record)
         if profile != "full":
             result.pop("raw", None)
+
+    if rule is not None and rule.add:
+        for path in rule.add:
+            _copy_path(record, result, path)
 
     if normalization.keep_raw is True and "raw" in record:
         result["raw"] = record["raw"]

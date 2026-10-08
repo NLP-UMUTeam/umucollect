@@ -284,8 +284,8 @@ normalization:
   keep_raw: false          # optional, overrides the profile
   keep_extra: true         # optional, overrides the profile
   fields:                  # optional, per record type: account, post, comment
-    post:    {include: [text_raw, created_at, author_handle, metrics.likes]}   # whitelist
-    comment: {exclude: [author_name, mentions, extra]}                         # blacklist
+    post:    {add: [hashtags, location], exclude: [metrics.saves]}   # profile + these - these
+    comment: {include: [text_raw, created_at, author_handle, likes]} # only these
 ```
 
 | Profile | Keeps |
@@ -294,8 +294,12 @@ normalization:
 | `standard` | Every common field and `extra`, without `raw` (it is already in `raw/`). Default. |
 | `minimal` | What statistics and exports use: text, dates, author, main metrics and media links. |
 
-- `include` (whitelist): keep only these fields. `exclude` (blacklist): remove these fields. They
-  are applied after the profile, per record type, and accept dotted paths inside dict fields
+- Per record type, choose fields by name:
+  - `include` (whitelist): keep **only** these fields, ignoring the profile;
+  - `add`: the profile **plus** these fields (e.g. `minimal` plus `hashtags`);
+  - `exclude` (blacklist): the profile (or the whitelist) **minus** these fields.
+
+  `include` and `add` cannot be used together. All accept dotted paths inside dict fields
   (`metrics.likes`, `extra.isPinned`).
 - Ids and links between records (`id`, `platform`, native ids, `post_id`, `post_url`,
   `parent_comment_id`, `depth`, `collection`, and `url` of posts) are always kept: deduplication,

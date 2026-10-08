@@ -110,8 +110,10 @@ class SourceConfig(BaseModel):
 
 
 class FieldRule(BaseModel):
-    # Whitelist: keep only these fields (plus the core ids and links). Dotted paths allowed.
+    # Whitelist: keep only these fields (plus the core ids and links), ignoring the profile.
     include: list[str] | None = None
+    # Add these fields to the profile (e.g. profile minimal + hashtags). Dotted paths allowed.
+    add: list[str] | None = None
     # Blacklist: remove these fields. Dotted paths allowed (e.g. metrics.saves).
     exclude: list[str] | None = None
 
@@ -135,7 +137,12 @@ class NormalizationConfig(BaseModel):
         from umucollect.normalize.fields import check_field, check_not_core
 
         for record_type, rule in self.fields.items():
-            for path in rule.include or []:
+            if rule.include and rule.add:
+                raise ValueError(
+                    f"normalization.fields.{record_type}: use either include (only these fields) "
+                    f"or add (profile plus these fields), not both"
+                )
+            for path in [*(rule.include or []), *(rule.add or [])]:
                 check_field(record_type, path)
             for path in rule.exclude or []:
                 check_field(record_type, path)

@@ -183,3 +183,26 @@ def test_minimal_profile_end_to_end_still_links_and_feeds_stats(tmp_path):
         run_id="R",
     )
     assert [json.loads(line) for line in result.path.open()] == [{"post_id": "p1", "likes": 4}]
+
+
+def test_add_puts_fields_on_top_of_the_profile():
+    record = apply_field_policy(
+        a_post(),
+        policy(
+            profile="minimal",
+            fields={"post": {"add": ["hashtags", "extra.isPinned"], "exclude": ["metrics.saves"]}},
+        ),
+    )
+
+    minimal = apply_field_policy(a_post(), policy(profile="minimal"))
+    assert set(record) == set(minimal) | {"hashtags", "extra"}
+    assert record["hashtags"] == ["bbl26"]
+    assert record["extra"] == {"isPinned": True}
+    assert record["metrics"] == {"likes": 0, "views": 500}  # saves removed
+
+
+def test_include_and_add_together_are_rejected():
+    with pytest.raises(ValueError, match="either include"):
+        policy(fields={"post": {"include": ["text_raw"], "add": ["hashtags"]}})
+    with pytest.raises(ValueError, match="unknown field"):
+        policy(fields={"post": {"add": ["hashtagz"]}})
