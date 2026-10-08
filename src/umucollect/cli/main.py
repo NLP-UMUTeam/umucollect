@@ -218,5 +218,124 @@ def media(
         typer.echo(f"{source_id}: {summary or 'no media found'}")
 
 
+@app.command("export")
+def export(
+    config_path: str,
+    export_id: str | None = typer.Option(
+        None, "--id", help="Run only this export of the YAML (default: all of them)."
+    ),
+    dataset: str | None = typer.Option(
+        None,
+        "--dataset",
+        "-d",
+        help="Ad-hoc export instead of the YAML: accounts, posts, comments, media or snapshots.",
+    ),
+    output_format: str = typer.Option("csv", "--format", "-f", help="Ad-hoc: csv or jsonl."),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Ad-hoc: comma-separated dotted fields (text_raw,metrics.likes)."
+    ),
+    platform: list[str] | None = typer.Option(
+        None, "--platform", "-p", help="Ad-hoc: only these platforms (repeatable)."
+    ),
+    account: list[str] | None = typer.Option(
+        None, "--account", "-a", help="Ad-hoc: only these handles (repeatable)."
+    ),
+    since: str | None = typer.Option(
+        None, "--since", help="Ad-hoc: collected since (yesterday, today, 7d or a date)."
+    ),
+    published_since: str | None = typer.Option(
+        None, "--published-since", help="Ad-hoc: published since (posts and comments)."
+    ),
+    out: str | None = typer.Option(None, "--out", "-o", help="Ad-hoc: output file."),
+):
+    """Export data from the database to CSV or JSON Lines (exports: block of the YAML or ad hoc)."""
+    from umucollect.config.schema import ExportConfig
+    from umucollect.export import ExportError, run_export, run_exports
+    from umucollect.pipeline.runs import new_run_id
+
+    config = load_config_with_env(config_path)
+    run_id = new_run_id()
+
+    try:
+        if dataset:
+            adhoc = ExportConfig(
+                id=f"{dataset}_export",
+                format=output_format,
+                dataset=dataset,
+                path=out,
+                fields=[field.strip() for field in fields.split(",")] if fields else None,
+                filters={
+                    "platforms": platform or None,
+                    "accounts": account or None,
+                    "since": since,
+                    "published_since": published_since,
+                },
+            )
+            results = [run_export(config, adhoc, run_id=run_id)]
+        else:
+            results = run_exports(config, run_id=run_id, export_id=export_id)
+    except (ExportError, ValueError) as error:
+        typer.echo(f"ERROR: {error}", err=True)
+        raise typer.Exit(code=1)
+
+    if not results:
+        typer.echo("No exports in the YAML (add an exports: block or use --dataset).")
+    for result in results:
+        typer.echo(f"{result.export_id}: {result.rows} rows -> {result.path}")
+
+
+@app.command("stats")
+def stats(
+    config_path: str,
+    output_format: str = typer.Option(
+        "table", "--format", "-f", help="table (default), json (everything) or csv (main table)."
+    ),
+    since: str | None = typer.Option(
+        None, "--since", help="What counts as new: yesterday (default), today, 7d or a date."
+    ),
+    by: str = typer.Option(
+        "platform", "--by", help="Group the main table by platform, source or account."
+    ),
+    platform: list[str] | None = typer.Option(
+        None, "--platform", "-p", help="Only these platforms (repeatable)."
+    ),
+    top: int = typer.Option(
+        0, "--top", help="Also show the N posts and comments with most interaction."
+    ),
+    with_history: bool = typer.Option(
+        False, "--history", help="Also show the values of each run over time."
+    ),
+    with_fields: bool = typer.Option(
+        False, "--fields", help="Also show the % of records with each field."
+    ),
+):
+    """Show what a project has collected: totals, new items, coverage, cost, evolution, top."""
+    import json
+
+    from umucollect.stats import compute_stats
+    from umucollect.stats_view import print_stats, write_stats_csv
+
+    if output_format not in ("table", "json", "csv"):
+        raise typer.BadParameter("use table, json or csv", param_hint="--format")
+
+    config = load_config_with_env(config_path)
+    result = compute_stats(
+        config,
+        by=by,
+        since=since,
+        platforms=platform or None,
+        top=top,
+        with_history=with_history,
+        with_fields=with_fields,
+    )
+
+    if output_format == "json":
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    elif output_format == "csv":
+        write_stats_csv(result)
+    else:
+        print_stats(result)
+
+
 if __name__ == "__main__":
     app()

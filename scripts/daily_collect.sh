@@ -12,6 +12,7 @@
 # - Runs from the repository root so the project .env file can be loaded.
 # - Logs are written to <paths.base>/logs/ for the selected project.
 # - A lock file prevents overlapping runs for the same project.
+# - After the run, `umucollect stats` writes a summary of the project to the log.
 # - The script exits with the same status code as `umucollect run`.
 
 set -euo pipefail
@@ -74,20 +75,10 @@ status=0
 
   echo
 
-  if command -v sqlite3 >/dev/null && [[ -f "$BASE/db.sqlite" ]]; then
-    sqlite3 -header -column "$BASE/db.sqlite" "
-      SELECT platform,
-             (SELECT COUNT(*) FROM accounts a WHERE a.platform = p.platform) AS accounts,
-             COUNT(*) AS posts,
-             (SELECT COUNT(*) FROM comments c WHERE c.platform = p.platform) AS comments,
-             (SELECT COUNT(*) FROM media m WHERE m.platform = p.platform AND m.status = 'ok') AS files
-      FROM posts p
-      GROUP BY platform
-      ORDER BY platform;
-    " || echo "warning: could not generate SQLite summary"
-
-    echo
-  fi
+  # Summary of the project after this run: totals, new items, coverage, cost and last run.
+  COLUMNS=160 "$VENV/bin/umucollect" stats "$CONFIG" \
+    || echo "warning: could not generate the stats summary"
+  echo
 
   echo "exit_code=$status"
   echo "finished_at=$(date -Iseconds)"

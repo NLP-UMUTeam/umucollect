@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ProjectConfig(BaseModel):
@@ -121,16 +121,42 @@ class DeduplicationConfig(BaseModel):
     keys: list[str] = Field(default_factory=lambda: ["url"])
 
 
+EXPORT_DATASETS = ("accounts", "posts", "comments", "media", "snapshots")
+EXPORT_DATASET_ALIASES = {"normalized_items": "posts"}
+
+
+class ExportFilters(BaseModel):
+    platforms: list[str] | None = None
+    # Collected since (first time the record was seen): yesterday, today, 7d or an ISO date.
+    since: str | None = None
+    # Published since (created_at of the post or comment); same formats.
+    published_since: str | None = None
+    # Only these accounts: handle of the account, or author of the post or comment.
+    accounts: list[str] | None = None
+
+
 class ExportConfig(BaseModel):
     id: str
     format: Literal["jsonl", "csv", "sqlite", "database"]
-    dataset: str = "normalized_items"
+    dataset: str = "posts"
+    # Placeholders: {base}, {id}, {run_id}, {date}. Default: {base}/exports/{id}_{run_id}.<format>
     path: str | None = None
+    # Dotted paths into each record (e.g. metrics.likes, extra.isPinned, media_refs.0).
+    # None: the whole record (jsonl) or the main columns of the table (csv).
     fields: list[str] | None = None
+    filters: ExportFilters = Field(default_factory=ExportFilters)
     target: dict | None = None
 
+    @field_validator("dataset")
+    @classmethod
+    def _known_dataset(cls, value: str) -> str:
+        value = EXPORT_DATASET_ALIASES.get(value, value)
+        if value not in EXPORT_DATASETS:
+            raise ValueError(f"dataset must be one of {', '.join(EXPORT_DATASETS)}")
+        return value
 
-PipelineStep = Literal["collect", "media", "normalize", "index"]
+
+PipelineStep = Literal["collect", "media", "normalize", "index", "export"]
 
 
 class PipelineConfig(BaseModel):

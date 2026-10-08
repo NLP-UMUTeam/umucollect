@@ -163,9 +163,9 @@ def test_run_pipeline_runs_steps_in_order_and_stops_at_failure(tmp_path, monkeyp
     calls = []
 
     def ok(name):
-        return lambda config: calls.append(name) or ([f"{name} ok"], [])
+        return lambda config, run_id: calls.append(name) or run_module.StepResult([f"{name} ok"])
 
-    def broken(config):
+    def broken(config, run_id):
         calls.append("media")
         raise ValueError("disk full")
 
@@ -181,11 +181,20 @@ def test_run_pipeline_runs_steps_in_order_and_stops_at_failure(tmp_path, monkeyp
     )
 
     with pytest.raises(run_module.StepFailed) as failure:
-        run_module.run_pipeline(config, echo=lambda line: None)
+        run_module.run_pipeline(config, echo=lambda line: None, run_id="R1")
 
     assert failure.value.step == "media"
     assert calls == ["collect", "media"]  # nothing indexed after the failure
     assert config.pipeline.steps == ["collect", "media", "normalize", "index"]  # default
+
+    # The manifest is written even when the run stops.
+    manifest = json.loads((tmp_path / "manifests/R1.json").read_text())
+    assert manifest["status"] == "stopped"
+    assert [(s["step"], s["status"]) for s in manifest["steps"]] == [
+        ("collect", "ok"),
+        ("media", "failed"),
+    ]
+    assert "disk full" in manifest["steps"][1]["error"]
 
 
 def test_run_pipeline_goes_on_when_a_source_fails_in_collect(tmp_path, monkeypatch):
@@ -199,14 +208,22 @@ def test_run_pipeline_goes_on_when_a_source_fails_in_collect(tmp_path, monkeypat
     monkeypatch.setattr(
         run_module,
         "collect_all_raw",
-        lambda config: [
-            CollectResult("yt_missing", error="ValueError: YouTube channel not found"),
+        lambda config, run_id: [
+            CollectResult(
+                "yt_missing",
+                error="ValueError: YouTube channel not found",
+            ),
+            CollectResult(
+                "fb_posts",
+                error="ApifyApiError: run finished with status FAILED",
+                failed_run={"id": "r9", "status": "FAILED", "usageTotalUsd": 0.002},
+            ),
             CollectResult("ig_comments", skipped="nothing to collect"),
         ],
     )
 
     def ok(name):
-        return lambda config: calls.append(name) or ([f"{name} ok"], [])
+        return lambda config, run_id: calls.append(name) or run_module.StepResult([f"{name} ok"])
 
     monkeypatch.setattr(
         run_module,
@@ -219,7 +236,26 @@ def test_run_pipeline_goes_on_when_a_source_fails_in_collect(tmp_path, monkeypat
         },
     )
 
-    problems = run_module.run_pipeline(config, echo=lambda line: None)
+    problems = run_module.run_pipeline(config, echo=lambda line: None, run_id="R2")
 
     assert calls == ["media", "normalize", "index"]  # the run was not stopped
-    assert problems == ["collect yt_missing: ValueError: YouTube channel not found"]
+    assert problems == [
+        "collect yt_missing: ValueError: YouTube channel not found",
+        "collect fb_posts: ApifyApiError: run finished with status FAILED",
+    ]
+
+    manifest = json.loads((tmp_path / "manifests/R2.json").read_text())
+    assert manifest["status"] == "problems"
+    assert manifest["cost_usd"] == 0.002  # a failed Apify run also costs money
+    sources = {s["source_id"]: s["status"] for s in manifest["steps"][0]["details"]["sources"]}
+    assert sources == {"yt_missing": "error", "fb_posts": "error", "ig_comments": "skipped"}
+
+
+def test_payload_items_understands_youtube_payloads():
+    from umucollect.pipeline.collect import payload_items
+
+    channel = {"video_pages": [{"items": [{"id": "v1"}, {"id": "v2"}]}]}
+    search = {"responses": [{"query": "q", "response": {"items": [{"id": {"videoId": "v3"}}]}}]}
+
+    assert [video["id"] for video in payload_items(channel)] == ["v1", "v2"]
+    assert len(payload_items(search)) == 1
