@@ -13,6 +13,7 @@ dependencies = [
     "requests>=2.31,<3",
     "yt-dlp[default]>=2026.8.19",
     "deno>=2.9",
+    "tqdm>=4.66,<5",
 ]
 
 [project.optional-dependencies]

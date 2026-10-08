@@ -139,11 +139,27 @@ def download_with_ytdlp(
             return DownloadResult(ref.media_id, "failed", error=message)
 
         downloads = info.get("requested_downloads") or []
-        video_file = Path(downloads[0]["filepath"]) if downloads else None
+
+        filepath = None
+        for download in downloads:
+            filepath = download.get("filepath") or download.get("_filename")
+            if filepath:
+                break
+
+        video_file = Path(filepath) if filepath else None
 
         if video_file is None or not video_file.exists():
-            message = "no file downloaded (larger than the size limit?)"
-            store.record_media({**row, "status": "skipped", "error": message})
+            filesize = info.get("filesize") or info.get("filesize_approx")
+
+            if filesize:
+                message = (
+                    "no file downloaded "
+                    f"(estimated size {filesize} bytes; "
+                    f"limit {max_bytes} bytes)"
+                )
+            else:
+                message = "no file downloaded (larger than the size limit?)"
+
             return DownloadResult(ref.media_id, "skipped", error=message)
 
         relative = directory / f"{ref.position:02d}_video{video_file.suffix}"

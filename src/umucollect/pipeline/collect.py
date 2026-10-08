@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from rich import progress
+
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.connectors.apify import (
     run_apify_actor_source,
@@ -20,6 +22,7 @@ from umucollect.credentials import CredentialResolver
 from umucollect.io.json import read_json, write_json
 from umucollect.pipeline.runs import new_raw_run_path, new_run_id
 from umucollect.pipeline.sources import select_sources
+from umucollect.progress import progress
 
 
 def _utc_now_iso() -> str:
@@ -172,8 +175,14 @@ def collect_all_raw(
     run_id = new_run_id()
     collected: dict[str, dict[str, Any]] = {}
     results: list[CollectResult] = []
+    sources = list(select_sources(config, source_id))
 
-    for source in select_sources(config, source_id):
+    for source in progress(
+        sources,
+        desc="collect",
+        unit="source",
+        total=len(sources),
+    ):
         try:
             effective = resolve_chained_source(source, collected)
         except ChainError as error:

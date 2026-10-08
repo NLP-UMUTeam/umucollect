@@ -14,7 +14,6 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-
 @dataclass(frozen=True)
 class MediaRef:
     platform: str
@@ -310,7 +309,7 @@ def extract_facebook_posts_scraper(item: dict[str, Any]) -> Iterator[MediaRef]:
 
 
 def _largest_thumbnail(thumbnails: dict[str, Any]) -> str | None:
-    for size in ("maxres", "standard", "high", "medium", "default"):
+    for size in ("maxres", "fhd", "standard", "high", "medium", "default"):
         url = (thumbnails.get(size) or {}).get("url")
         if url:
             return url
@@ -356,6 +355,57 @@ def extract_youtube_channel(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
             )
 
 
+def _youtube_search_items(raw_payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield YouTube Data API searchResult items from search raw payloads."""
+    for response in raw_payload.get("responses") or []:
+        payload = response.get("response") or response
+        for item in payload.get("items") or []:
+            if item.get("kind") == "youtube#searchResult":
+                yield item
+
+    for item in raw_payload.get("items") or []:
+        if item.get("kind") == "youtube#searchResult":
+            yield item
+
+
+def extract_youtube_search(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
+    """Extract media references from YouTube Data API search results."""
+    for item in _youtube_search_items(raw_payload):
+        item_id = item.get("id") or {}
+        if not isinstance(item_id, dict):
+            continue
+
+        if item_id.get("kind") != "youtube#video":
+            continue
+
+        video_id = item_id.get("videoId")
+        if not video_id:
+            continue
+
+        snippet = item.get("snippet") or {}
+        thumbnail = _largest_thumbnail(snippet.get("thumbnails") or {})
+
+        if thumbnail:
+            yield MediaRef(
+                "youtube",
+                "post",
+                video_id,
+                "thumbnail",
+                1,
+                thumbnail,
+            )
+
+        yield MediaRef(
+            "youtube",
+            "post",
+            video_id,
+            "video",
+            1,
+            f"https://www.youtube.com/watch?v={video_id}",
+            downloader="yt-dlp",
+        )
+
+
 PAYLOAD_EXTRACTORS: dict[str, Callable[[dict[str, Any]], Iterator[MediaRef]]] = {
     "youtube/channel": extract_youtube_channel,
 }
@@ -390,6 +440,11 @@ def extract_media_refs(raw_payload: dict[str, Any]) -> list[MediaRef]:
     if payload_extractor is not None:
         for ref in payload_extractor(raw_payload):
             refs.setdefault(ref.media_id, ref)
+
+    # YouTube search payloads are produced by the YouTube Data API search endpoint.
+    # They usually contain responses[*].response.items[*] with kind=youtube#searchResult.
+    for ref in extract_youtube_search(raw_payload):
+        refs.setdefault(ref.media_id, ref)
 
     for actor_id, items in _payload_batches(raw_payload):
         extractor = ITEM_EXTRACTORS.get(actor_id or "")

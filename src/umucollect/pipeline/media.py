@@ -12,6 +12,7 @@ from umucollect.media.merge import merge_tracks
 from umucollect.pipeline.runs import list_raw_runs, raw_run_path, resolve_run_id
 from umucollect.pipeline.sources import select_sources
 from umucollect.store import SQLiteStore
+from umucollect.progress import progress
 
 DOWNLOAD_MODES = {"cache", "archive"}
 
@@ -77,8 +78,14 @@ def download_source_media(
     statuses: Counter = Counter()
 
     handle = _source_handle(source)
+    refs = extract_media_refs(raw_payload)
 
-    for ref in extract_media_refs(raw_payload):
+    for ref in progress(
+        refs,
+        desc=f"media {source.id}",
+        unit="file",
+        total=len(refs),
+    ):
         if not is_own_account_media(ref, handle):
             statuses["third-party skipped"] += 1
             continue
