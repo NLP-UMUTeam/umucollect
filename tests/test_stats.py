@@ -236,3 +236,22 @@ def test_project_without_database(tmp_path):
         {"project": {"id": "empty"}, "paths": {"base": str(tmp_path)}}
     )
     assert "No database yet" in compute_stats(config)["error"]
+
+
+def test_cost_of_a_source_without_records_is_counted(tmp_path):
+    """An Actor that found nothing still costs its start; by source it has its own row."""
+    config = make_project(tmp_path)
+    config.sources.append(
+        config.sources[1].model_copy(
+            update={"id": "fb_comments", "platform": "apify", "backend": "actor"}
+        )
+    )
+    write_json(
+        tmp_path / f"raw/fb_comments/{R2}.json",
+        {"collected_at": T2, "apify_run": {"usageTotalUsd": 0.001}},
+    )
+
+    by_source = {row["source"]: row for row in compute_stats(config, by="source")["rows"]}
+    assert by_source["fb_comments"]["cost_usd"] == 0.001
+    assert by_source["fb_comments"]["posts"] == 0
+    assert "yt_never_run" not in by_source

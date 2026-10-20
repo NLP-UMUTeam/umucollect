@@ -15,7 +15,7 @@ project to define multiple credentials for the same provider.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -107,6 +107,85 @@ class SourceConfig(BaseModel):
     schedule: SourceScheduleConfig = Field(default_factory=SourceScheduleConfig)
     options: dict = Field(default_factory=dict)
     params: dict = Field(default_factory=dict)
+    # Account and category the source belongs to (set for sources generated from `accounts:`,
+    # optional for the others). Kept in the raw data and in `collection` of every record.
+    account: str | None = None
+    category: str | None = None
+    # Search terms of the source (set for sources generated from `queries:`).
+    query: str | None = None
+
+
+ACCOUNT_PLATFORMS = Literal["instagram", "x", "tiktok", "facebook", "youtube"]
+
+
+class AccountDefaults(BaseModel):
+    # Latest posts per account and platform, and comments per post (see config/accounts.py).
+    posts: int = Field(default=5, ge=1)
+    comments_per_post: int = Field(default=30, ge=0)
+    replies: bool = True
+    # Only posts published in the last N days (date filter of each Actor, `published_after` in
+    # YouTube), still at most `posts`. Run every day, it collects the new posts and revisits the
+    # recent ones (updated metrics and new comments). None: the latest `posts`, whatever their date.
+    since_days: int | None = Field(default=None, ge=1)
+    # Credential id per provider (apify, youtube); only needed if there are several of one.
+    credentials: dict[Literal["apify", "youtube"], str] = Field(default_factory=dict)
+    # Changes to the generated sources, by `<platform>_<kind>` (e.g. instagram_posts): another
+    # `actor_id`, `timeout_seconds`, or `input` keys merged into the Actor input. Without them,
+    # the defaults of config/accounts.py (the BBK Live pilot sources) are used.
+    sources: dict[str, dict] = Field(default_factory=dict)
+
+    @field_validator("sources")
+    @classmethod
+    def _known_sources(cls, value: dict[str, dict]) -> dict[str, dict]:
+        from umucollect.config.accounts import SOURCE_KINDS
+
+        for key in value:
+            if key not in SOURCE_KINDS:
+                raise ValueError(
+                    f"account_defaults.sources: unknown {key!r}. "
+                    f"Use one of: {', '.join(SOURCE_KINDS)}"
+                )
+        return value
+
+
+class QueryConfig(BaseModel):
+    """Posts found by search terms or hashtags (see config/queries.py)."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    terms: list[str] = Field(min_length=1)
+    category: str | None = None
+    # Default: x, tiktok, instagram, youtube (Facebook cannot search with our Actors yet).
+    platforms: list[Literal["x", "tiktok", "instagram", "youtube"]] | None = None
+    posts: int = Field(default=20, ge=1)
+    comments_per_post: int = Field(default=0, ge=0)
+    since_days: int | None = Field(default=1, ge=1)
+    language: str | None = None
+
+    @field_validator("platforms", mode="before")
+    @classmethod
+    def _searchable(cls, value: Any) -> Any:
+        if isinstance(value, list) and "facebook" in value:
+            raise ValueError(
+                "queries: facebook cannot be searched yet (use x, tiktok, instagram, youtube)"
+            )
+        return value
+
+
+class AccountConfig(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    category: str | None = None
+    # Handle (or full URL) on each platform; platforms where the account is not are left out.
+    platforms: dict[ACCOUNT_PLATFORMS, str]
+    posts: int | None = Field(default=None, ge=1)
+    comments_per_post: int | None = Field(default=None, ge=0)
+    replies: bool | None = None
+
+    @field_validator("platforms")
+    @classmethod
+    def _some_platform(cls, value: dict[str, str]) -> dict[str, str]:
+        if not any(value.values()):
+            raise ValueError("an account needs its handle on at least one platform")
+        return value
 
 
 class FieldRule(BaseModel):
@@ -207,7 +286,45 @@ class UMUCollectProjectConfig(BaseModel):
     media: MediaConfig = Field(default_factory=MediaConfig)
     credentials: list[CredentialConfig] = Field(default_factory=list)
     sources: list[SourceConfig] = Field(default_factory=list)
+    account_defaults: AccountDefaults = Field(default_factory=AccountDefaults)
+    accounts: list[AccountConfig] = Field(default_factory=list)
+    queries: list[QueryConfig] = Field(default_factory=list)
     normalization: NormalizationConfig = Field(default_factory=NormalizationConfig)
     deduplication: DeduplicationConfig = Field(default_factory=DeduplicationConfig)
     exports: list[ExportConfig] = Field(default_factory=list)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+
+    @model_validator(mode="after")
+    def _expand_accounts(self) -> UMUCollectProjectConfig:
+        """Add the sources of `accounts:` and `queries:` after the `sources:` of the YAML
+        (config/accounts.py, config/queries.py)."""
+        from umucollect.config.accounts import credential_for, expand_accounts
+        from umucollect.config.queries import expand_queries
+
+        for block, items in (("accounts", self.accounts), ("queries", self.queries)):
+            ids = [item.id for item in items]
+            repeated = sorted({value for value in ids if ids.count(value) > 1})
+            if repeated:
+                raise ValueError(f"{block}: repeated id {', '.join(repeated)}")
+
+        def credential(provider: str) -> str | None:
+            return credential_for(
+                provider, self.credentials, self.account_defaults.credentials.get(provider)
+            )
+
+        existing = {source.id for source in self.sources if source.account or source.query}
+        generated = [
+            SourceConfig.model_validate(source)
+            for source in [
+                *expand_accounts(self.accounts, self.account_defaults, self.credentials),
+                *(expand_queries(self.queries, credential) if self.queries else []),
+            ]
+            if source["id"] not in existing  # already expanded (config validated twice)
+        ]
+        self.sources = [*self.sources, *generated]
+
+        ids = [source.id for source in self.sources]
+        repeated = sorted({value for value in ids if ids.count(value) > 1})
+        if repeated:
+            raise ValueError(f"sources: repeated id {', '.join(repeated)}")
+        return self

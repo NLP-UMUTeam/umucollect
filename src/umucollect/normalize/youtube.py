@@ -173,7 +173,16 @@ def normalize_channel_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def normalize_search_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Keyword search results (search.list): only the snippet is available."""
+    """Keyword search results (search.list). With `details`, the videos found (videos.list:
+    statistics) and their comments, as in a channel; otherwise only the snippet."""
+    if payload.get("video_pages"):
+        records = normalize_channel_payload(payload)
+        for record in records:
+            if record["record_type"] == "post" and record.get("author_handle") is None:
+                snippet = (record.get("raw") or {}).get("snippet") or {}
+                record["author_handle"] = snippet.get("channelTitle")
+        return records
+
     records = []
 
     for entry in payload.get("responses") or []:

@@ -149,6 +149,11 @@ def normalize_all(
             "collected_at": payload.get("collected_at"),
             "actor_id": payload.get("actor_id"),
             "connector": payload.get("connector"),
+            # Account and category of the source (`accounts:` in the YAML); older raw files
+            # do not have them, so the current YAML is used.
+            "account": payload.get("account", source.account),
+            "category": payload.get("category", source.category),
+            "query": payload.get("query", source.query),
         }
 
         for record in records:

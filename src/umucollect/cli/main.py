@@ -56,9 +56,22 @@ def version():
 
 
 @app.command()
-def validate(config: str):
+def validate(
+    config: str,
+    show_sources: bool = typer.Option(
+        False, "--show-sources", help="Print the sources, including those generated from accounts."
+    ),
+):
     """Validate a project YAML configuration."""
     project_config = load_config_with_env(config)
+
+    if show_sources:
+        import yaml
+
+        sources = [
+            source.model_dump(exclude_defaults=True) for source in project_config.sources
+        ]
+        typer.echo(yaml.safe_dump(sources, sort_keys=False, allow_unicode=True))
 
     print(
         Panel.fit(

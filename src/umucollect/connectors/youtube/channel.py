@@ -176,8 +176,15 @@ def run_youtube_channel_source(
         page_size=MAX_PAGE_SIZE,
     )
 
+    # Optional: only videos published on or after a date (YYYY-MM-DD or ISO), e.g. the last days.
+    published_after = source.options.get("published_after")
+
     video_ids = [
-        item["contentDetails"]["videoId"] for page in upload_pages for item in page.get("items", [])
+        item["contentDetails"]["videoId"]
+        for page in upload_pages
+        for item in page.get("items", [])
+        if not published_after
+        or (item["contentDetails"].get("videoPublishedAt") or "") >= str(published_after)
     ][:max_videos]
 
     # Optional: specific videos of the channel instead of the latest uploads.

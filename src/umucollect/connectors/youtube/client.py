@@ -44,6 +44,8 @@ class YouTubeClient:
         max_results: int = 25,
         order: str = "relevance",
         video_only: bool = True,
+        published_after: str | None = None,
+        language: str | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "part": "snippet",
@@ -51,6 +53,13 @@ class YouTubeClient:
             "maxResults": max_results,
             "order": order,
         }
+        if published_after:
+            # RFC 3339; a plain date (YYYY-MM-DD) means midnight UTC.
+            params["publishedAfter"] = (
+                published_after if "T" in published_after else f"{published_after}T00:00:00Z"
+            )
+        if language:
+            params["relevanceLanguage"] = language
 
         if video_only:
             params["type"] = "video"

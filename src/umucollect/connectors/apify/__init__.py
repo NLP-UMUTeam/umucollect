@@ -12,5 +12,5 @@ __all__ = [
     "determine_instagram_result_types",
     "run_apify_actor_source",
     "run_instagram_apify_source",
-    "run_twitter_apify_source"
+    "run_twitter_apify_source",
 ]

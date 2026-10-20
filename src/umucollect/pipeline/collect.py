@@ -16,6 +16,7 @@ from umucollect.connectors.youtube import (
     run_youtube_channel_source,
     run_youtube_search_source,
 )
+from umucollect.connectors.youtube.search import search_details
 from umucollect.credentials import CredentialResolver
 from umucollect.io.json import read_json, write_json
 from umucollect.pipeline.runs import new_raw_run_path, new_run_id
@@ -42,8 +43,11 @@ def collect_source_raw(
         responses = run_youtube_search_source(source, resolver)
 
         payload = {
+            "connector": "youtube/search",
             "responses": responses,
         }
+        if source.options.get("details"):
+            payload.update(search_details(source, resolver, responses))
 
     elif source.platform == "instagram" and source.backend == "apify":
         result = run_instagram_apify_source(source, resolver)
@@ -88,6 +92,9 @@ def collect_source_raw(
         "backend": source.backend,
         "link": source.link,
         "credential": source.credential,
+        "account": source.account,
+        "category": source.category,
+        "query": source.query,
         "options": source.options,
         "run_id": run_id,
         "collected_at": _utc_now_iso(),

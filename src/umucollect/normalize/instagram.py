@@ -154,12 +154,16 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def normalize_scraper_item(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """apify/instagram-scraper: profile (`details`) or post (`posts`)."""
+    """apify/instagram-scraper: profile (`details`), post (`posts`) or comment (`comments`)."""
     if item.get("error"):
         return []
 
     if "username" in item and "followersCount" in item:
         return [normalize_profile(item)]
+
+    # resultsType `comments`: the same comment format as apify/instagram-comment-scraper.
+    if "postUrl" in item and "shortCode" not in item:
+        return normalize_comment_scraper_item(item)
 
     if item.get("id"):
         return normalize_post(item)

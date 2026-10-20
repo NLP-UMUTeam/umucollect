@@ -388,3 +388,27 @@ def test_youtube_keyword_search_payload():
     assert post["title"] == "BBK Live 2026"
     assert post["created_at"] == "2026-07-12T10:00:00+00:00"
     assert post["extra"] == {"search_query": "bilbao bbk live"}
+
+
+def test_instagram_scraper_comments_results_type():
+    """apify/instagram-scraper with resultsType comments: one comment per item, newest first."""
+    from umucollect.normalize.instagram import normalize_scraper_item
+
+    [record] = normalize_scraper_item(
+        {
+            "id": "c1",
+            "postUrl": "https://www.instagram.com/p/AB/",
+            "commentUrl": "https://www.instagram.com/p/AB/c/c1",
+            "text": "genial",
+            "timestamp": "2026-10-20T07:50:06.000Z",
+            "ownerUsername": "fan",
+            "likesCount": 0,
+            "repliesCount": 0,
+            "replies": [],
+        }
+    )
+
+    assert record["record_type"] == "comment"
+    assert record["comment_id"] == "c1"
+    assert record["post_url"] == "https://www.instagram.com/p/AB/"
+    assert record["likes"] == 0
