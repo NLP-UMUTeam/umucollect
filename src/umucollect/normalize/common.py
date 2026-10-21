@@ -278,6 +278,12 @@ def comment_record(platform: str, **fields: Any) -> dict[str, Any]:
         "is_pinned": None,
         "mentions": None,
         "emotes": None,
+        # Thread (normalize/thread.py, filled in pipeline/normalize.py).
+        "root_comment_id": None,
+        "parent_missing": None,
+        "reply_to_handle": None,
+        "is_creator": None,
+        "context_id": None,
         "media_refs": [],
         "extra": {},
         "raw": None,

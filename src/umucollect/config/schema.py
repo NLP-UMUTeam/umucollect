@@ -131,6 +131,11 @@ class AccountDefaults(BaseModel):
     posts: int = Field(default=5, ge=1)
     comments_per_post: int = Field(default=30, ge=0)
     replies: bool = True
+    # Instagram: the comments source (newest first) gives no replies. With replies_per_post > 0,
+    # another source (`instagram_replies`) asks for that many relevant comments per post, with
+    # their replies, for the posts of the last `replies_since_days` days. 0: off.
+    replies_per_post: int = Field(default=0, ge=0)
+    replies_since_days: int | None = Field(default=2, ge=1)
     # Only posts published in the last N days (date filter of each Actor, `published_after` in
     # YouTube), still at most `posts`. Run every day, it collects the new posts and revisits the
     # recent ones (updated metrics and new comments). None: the latest `posts`, whatever their date.

@@ -230,6 +230,7 @@ changed per account):
 | `posts` | Posts per platform on every run (default 5). |
 | `comments_per_post` | Comments per post (default 30), newest first (Instagram through `apify/instagram-scraper`, without replies; Facebook with `RECENT_ACTIVITY`; X `Latest`; YouTube by time; TikTok has no order option). Comment sources also get a total limit enforced by Apify (`max_results`): posts × comments, × 2 on Facebook with replies, which come as extra results without limit. |
 | `replies` | Collect replies to comments (default true). |
+| `replies_per_post`, `replies_since_days` | Instagram replies (see «Comment threads»); default 0 (off) and 2 days. |
 | `since_days` | Only posts published in the last N days, still at most `posts` (date filter of each Actor; `published_after` on YouTube). Run every day, it collects the new posts and revisits the recent ones. Without it, the latest `posts` whatever their date. |
 | `credentials` | Credential per provider (`apify`, `youtube`), only if there are several. |
 | `sources` | Changes per `<platform>_<kind>`: another `actor_id`, `input` keys merged into the Actor input, `max_results`, `max_charge_usd`, `timeout_seconds`, or YouTube options. |
@@ -240,6 +241,21 @@ The Actors and their inputs are the templates in `src/umucollect/config/accounts
 
 To collect another account, add it to `accounts:` (or copy the example to
 `projects/<name>.yaml` for a new project), then `umucollect validate` and `umucollect run`.
+
+### Comment threads
+
+Every comment keeps its place in the thread (post → top-level comment → replies), so each text
+can be read with what it answers: `parent_comment_id`, `depth`, `root_comment_id` (top-level
+comment of the thread), `parent_missing` (the parent was not collected), `reply_to_handle` (who it
+answers: given by X; elsewhere the "@handle" at the start of the text or the parent's author),
+`is_creator` (written by the post's author) and `context_id` (id of the text it answers: the
+parent, or the post at depth 0). Exports of `comments` can add that text with
+`context.<field>`, `parent.<field>` and `post.<field>` (e.g. `context.text_raw`).
+
+Instagram: the comments source (newest first) gives no replies. `account_defaults.replies_per_post`
+(default 0, off) adds `<account>_instagram_replies` (`apify/instagram-comment-scraper`: the most
+relevant comments of each post with their replies, capped by Apify) for the posts of the last
+`replies_since_days` days (default 2).
 
 ### Queries
 

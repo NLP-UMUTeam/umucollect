@@ -4,7 +4,7 @@ import pytest
 
 from umucollect.normalize import UnsupportedPayload, normalize_payload
 from umucollect.normalize.common import iso_duration_seconds, to_count, to_utc
-from umucollect.pipeline.normalize import _deduplicate, _set_depth
+from umucollect.pipeline.normalize import _deduplicate
 from umucollect.store import SQLiteStore
 
 # --- Rules ------------------------------------------------------------------------------
@@ -286,14 +286,18 @@ def test_unknown_actor_is_reported():
 
 
 def test_depth_from_parents():
+    from umucollect.normalize.thread import set_thread
+
     comments = [
-        {"comment_id": "a", "parent_comment_id": None, "depth": None},
-        {"comment_id": "b", "parent_comment_id": "a", "depth": None},
-        {"comment_id": "c", "parent_comment_id": "b", "depth": None},
-        {"comment_id": "d", "parent_comment_id": "missing", "depth": None},
+        {"platform": "x", "comment_id": "a", "parent_comment_id": None, "depth": None},
+        {"platform": "x", "comment_id": "b", "parent_comment_id": "a", "depth": None},
+        {"platform": "x", "comment_id": "c", "parent_comment_id": "b", "depth": None},
+        {"platform": "x", "comment_id": "d", "parent_comment_id": "missing", "depth": None},
     ]
-    _set_depth(comments)
+    set_thread(comments, [])
     assert [c["depth"] for c in comments] == [0, 1, 2, 1]
+    assert [c["root_comment_id"] for c in comments] == ["a", "a", "a", None]
+    assert [c["parent_missing"] for c in comments] == [False, False, False, True]
 
 
 # --- Store --------------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from umucollect.io.json import read_json, write_jsonl
 from umucollect.media import extract_media_refs
 from umucollect.normalize import UnsupportedPayload, normalize_payload
 from umucollect.normalize.fields import apply_field_policy
+from umucollect.normalize.thread import set_thread
 from umucollect.pipeline.runs import list_raw_runs, raw_run_path, resolve_run_id
 
 PLATFORMS = ("instagram", "twitter", "tiktok", "facebook", "youtube")
@@ -74,28 +75,6 @@ def _deduplicate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             _merge(unique[record["id"]], record) if record["id"] in unique else record
         )
     return list(unique.values())
-
-
-def _set_depth(comments: list[dict[str, Any]]) -> None:
-    """Set `depth`: 0 for top-level comments, parent depth + 1 for replies.
-
-    A reply whose parent is not in this run gets depth 1.
-    """
-    by_id = {comment["comment_id"]: comment for comment in comments}
-
-    def depth(comment: dict[str, Any], seen: set) -> int:
-        if comment.get("depth") is not None:
-            return comment["depth"]
-        parent_id = comment.get("parent_comment_id")
-        if not parent_id:
-            return 0
-        parent = by_id.get(parent_id)
-        if parent is None or parent_id in seen:
-            return 1
-        return depth(parent, seen | {parent_id}) + 1
-
-    for comment in comments:
-        comment["depth"] = depth(comment, set())
 
 
 def _attach_media_refs(records: list[dict[str, Any]], payload: dict[str, Any]) -> None:
@@ -164,7 +143,10 @@ def normalize_all(
 
     for (platform, source_run), records in sorted(groups.items()):
         records = _deduplicate(records)
-        _set_depth([record for record in records if record["record_type"] == "comment"])
+        set_thread(
+            [record for record in records if record["record_type"] == "comment"],
+            [record for record in records if record["record_type"] == "post"],
+        )
         # Keep only the fields the YAML asks for (normalization.profile / fields).
         records = [apply_field_policy(record, config.normalization) for record in records]
 

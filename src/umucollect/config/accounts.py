@@ -69,11 +69,17 @@ def _url(base: str, handle: str) -> str:
 
 
 def instagram_sources(
-    handle: str, posts: int, comments: int, replies: bool, since_days: int | None = None
+    handle: str,
+    posts: int,
+    comments: int,
+    replies: bool,
+    since_days: int | None = None,
+    replies_per_post: int = 0,
+    replies_since_days: int | None = None,
 ) -> list[dict]:
     url = _url("https://www.instagram.com", handle)
     actor = {"actor_id": "apify/instagram-scraper", "timeout_seconds": 300}
-    return [
+    sources = [
         {
             "kind": "profile",
             "platform": "instagram",
@@ -117,6 +123,32 @@ def instagram_sources(
             },
         },
     ]
+    if replies and replies_per_post:
+        # The comments source (newest first) gives no replies on Instagram. This one asks
+        # apify/instagram-comment-scraper for the most relevant comments of each post, which
+        # bring their replies (separate results with no limit: capped by Apify). Only for the
+        # posts of the last `replies_since_days` days: replies come mostly at the beginning.
+        sources.append(
+            {
+                "kind": "replies",
+                "platform": "instagram",
+                "backend": "apify",
+                "link": url,
+                "options": {
+                    "actor_id": "apify/instagram-comment-scraper",
+                    "timeout_seconds": 300,
+                    "input": {"resultsLimit": replies_per_post, "includeNestedComments": True},
+                    "max_results": posts * replies_per_post * REPLIES_FACTOR,
+                    "inputs_from": {
+                        "source": "posts",
+                        "field": "url",
+                        "input_key": "directUrls",
+                        **({"since_days": replies_since_days} if replies_since_days else {}),
+                    },
+                },
+            }
+        )
+    return sources
 
 
 def x_sources(
@@ -330,7 +362,11 @@ TEMPLATES = {
 SOURCE_KINDS = tuple(
     f"{platform}_{template['kind']}"
     for platform, build in TEMPLATES.items()
-    for template in build("x", 1, 1, True)
+    for template in (
+        build("x", 1, 1, True, replies_per_post=1)
+        if platform == "instagram"
+        else build("x", 1, 1, True)
+    )
 )
 
 
@@ -377,7 +413,17 @@ def expand_accounts(accounts: list[Any], defaults: Any, credentials: list[Any]) 
             provider = "youtube" if platform == "youtube" else "apify"
             credential = credential_for(provider, credentials, defaults.credentials.get(provider))
 
-            for template in TEMPLATES[platform](handle, posts, comments, replies, since_days):
+            extra = (
+                {
+                    "replies_per_post": defaults.replies_per_post,
+                    "replies_since_days": defaults.replies_since_days,
+                }
+                if platform == "instagram"
+                else {}
+            )
+            for template in TEMPLATES[platform](
+                handle, posts, comments, replies, since_days, **extra
+            ):
                 kind = template.pop("kind")
                 prefix = f"{account.id}_{platform}"
                 changes = defaults.sources.get(f"{platform}_{kind}")

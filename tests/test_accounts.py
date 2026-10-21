@@ -304,3 +304,58 @@ def test_x_and_tiktok_profiles_ignore_the_date_window():
     assert tiktok_profile["commentsPerPost"] == 0
     assert "oldestPostDateUnified" not in tiktok_profile
     assert "shouldDownloadVideos" not in tiktok_profile
+
+
+def test_instagram_replies_source_is_optional():
+    without = [source.id for source in config([ALL_PLATFORMS]).sources]
+    assert "umu_instagram_replies" not in without  # off by default: no extra cost
+
+    sources = {
+        source.id: source
+        for source in config(
+            [ALL_PLATFORMS],
+            account_defaults={"posts": 5, "replies_per_post": 10, "replies_since_days": 2},
+        ).sources
+    }
+    replies = sources["umu_instagram_replies"].options
+    assert replies["actor_id"] == "apify/instagram-comment-scraper"
+    assert replies["input"] == {"resultsLimit": 10, "includeNestedComments": True}
+    assert replies["max_results"] == 100  # 5 posts x 10 x 2 (room for replies)
+    assert replies["inputs_from"] == {
+        "source": "umu_instagram_posts",
+        "field": "url",
+        "input_key": "directUrls",
+        "since_days": 2,
+    }
+
+
+def test_chained_input_keeps_only_recent_items():
+    from datetime import UTC, datetime, timedelta
+
+    from umucollect.config.schema import SourceConfig
+    from umucollect.pipeline.collect import resolve_chained_source
+
+    now = datetime.now(UTC)
+    origin = {
+        "items": [
+            {"url": "new", "timestamp": (now - timedelta(hours=5)).isoformat()},
+            {"url": "old", "timestamp": (now - timedelta(days=5)).isoformat()},
+            {"url": "no-date"},
+        ]
+    }
+    source = SourceConfig.model_validate(
+        {
+            "id": "r",
+            "platform": "instagram",
+            "options": {
+                "inputs_from": {
+                    "source": "posts",
+                    "field": "url",
+                    "input_key": "directUrls",
+                    "since_days": 2,
+                }
+            },
+        }
+    )
+    effective = resolve_chained_source(source, {"posts": origin})
+    assert effective.options["input"]["directUrls"] == ["new"]

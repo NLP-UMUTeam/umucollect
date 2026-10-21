@@ -12,6 +12,10 @@ What to export is described in the `exports:` block of the project YAML:
         path: "{base}/exports/{id}_{run_id}.csv"
 
 - `fields` are dotted paths into each record (`metrics.likes`, `extra.isPinned`, `media_refs.0`).
+- In `comments`, fields can also read what the comment answers, to give context without another
+  query: `parent.<field>` (the comment it replies to), `post.<field>` (its post) and
+  `context.<field>` (the parent for replies, the post for top-level comments), e.g.
+  `context.text_raw`, `post.text_raw`, `parent.author_handle`.
   Without `fields`, JSON Lines gets the whole record and CSV the main columns of the table.
 - Records also carry `first_seen_at`, `last_seen_at` and `seen_count` from the database.
 - In CSV, lists and dicts are written as JSON and missing values as empty cells (0 stays 0).
@@ -63,6 +67,37 @@ def resolve(record: dict[str, Any], path: str) -> Any:
         else:
             return None
     return value
+
+
+CONTEXT_PREFIXES = ("parent.", "post.", "context.")
+
+
+def _records_by_id(connection: sqlite3.Connection, table: str, ids: set[str]) -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    ids_list = sorted(ids)
+    for start in range(0, len(ids_list), 500):
+        chunk = ids_list[start : start + 500]
+        query = f"SELECT id, data_json FROM {table} WHERE id IN ({', '.join('?' * len(chunk))})"
+        for row in connection.execute(query, chunk):
+            found[row["id"]] = json.loads(row["data_json"])
+    return found
+
+
+def attach_context(connection: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Add `parent`, `post` and `context` (the parent, or the post at depth 0) to comment rows."""
+    parent_ids = {
+        f"{row['platform']}:comment:{row['parent_comment_id']}"
+        for row in rows
+        if row.get("parent_comment_id")
+    }
+    post_ids = {f"{row['platform']}:post:{row['post_id']}" for row in rows if row.get("post_id")}
+    parents = _records_by_id(connection, "comments", parent_ids)
+    posts = _records_by_id(connection, "posts", post_ids)
+    for row in rows:
+        parent = parents.get(f"{row['platform']}:comment:{row.get('parent_comment_id')}")
+        post = posts.get(f"{row['platform']}:post:{row.get('post_id')}")
+        row["parent"], row["post"] = parent, post
+        row["context"] = parent if row.get("parent_comment_id") else post
 
 
 def default_fields(dataset: str) -> list[str]:
@@ -181,6 +216,10 @@ def run_export(
     connection = connection or _connect(config)
     try:
         rows = load_rows(connection, export.dataset, export.filters)
+        if any(field.startswith(CONTEXT_PREFIXES) for field in export.fields or []):
+            if export.dataset != "comments":
+                raise ExportError("parent.*, post.* and context.* fields only apply to comments")
+            attach_context(connection, rows)
     finally:
         if own_connection:
             connection.close()

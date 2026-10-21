@@ -112,6 +112,7 @@ def normalize_tweet(item: dict[str, Any]) -> list[dict[str, Any]]:
             likes=metrics_likes,
             replies_count=metrics_replies,
             mentions=mentions,
+            reply_to_handle=p.get("inReplyToUsername"),  # who it answers (also at depth 0)
             raw=item,
         )
         comment["extra"] = p.extra()
