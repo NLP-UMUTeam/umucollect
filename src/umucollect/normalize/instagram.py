@@ -7,7 +7,9 @@ from typing import Any
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
+    mentions_in,
     post_record,
     to_bool,
     to_count,
@@ -90,6 +92,7 @@ def _comment(
         text_raw=p.get("text"),
         likes=to_count(p.get("likesCount")),
         replies_count=to_count(p.get("repliesCount")),
+        mentions=clean_mentions(mentions_in(item.get("text"))),  # the Actor gives none
         extra=p.extra(),
         raw=item,
     )
@@ -123,7 +126,7 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
         post_type=_post_type(item),
         is_pinned=to_bool(p.get("isPinned")),
         hashtags=p.get("hashtags"),
-        mentions=p.get("mentions"),
+        mentions=clean_mentions(p.get("mentions")),
         tagged_users=tagged_users,
         location=location,
         music=p.get("musicInfo"),

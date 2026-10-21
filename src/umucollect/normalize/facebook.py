@@ -12,6 +12,7 @@ from typing import Any
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
     mentions_in,
     post_record,
@@ -119,7 +120,7 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
         text_raw=text,
         post_type=_post_type(item),
         hashtags=_hashtags(p.get("textReferences")),
-        mentions=mentions_in(text),
+        mentions=clean_mentions(mentions_in(text)),
         tagged_users=(
             [c.get("name") or c.get("id") for c in collaborators]
             if collaborators is not None
@@ -166,6 +167,7 @@ def normalize_comment(item: dict[str, Any]) -> list[dict[str, Any]]:
         text_raw=p.get("text"),
         likes=to_count(p.get("likesCount")),
         replies_count=to_count(p.get("commentsCount")),
+        mentions=clean_mentions(mentions_in(item.get("text"))),
         raw=item,
     )
     comment["extra"] = p.extra()
