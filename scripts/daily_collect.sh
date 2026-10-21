@@ -2,7 +2,7 @@
 # Run a UMUCollect project and keep a dated log.
 #
 # Usage:
-#   scripts/daily_collect.sh <project.yaml>
+#   scripts/daily_collect.sh <project.yaml> [--schedule <name>]
 #
 # Example crontab line, every day at 06:00:
 #   0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/project.yaml
@@ -11,7 +11,10 @@
 # - Uses the virtual environment in <repo>/.venv, unless UMUCOLLECT_VENV is set.
 # - Runs from the repository root so the project .env file can be loaded.
 # - Logs are written to <paths.base>/logs/ for the selected project.
-# - A lock file prevents overlapping runs for the same project.
+# - `--schedule <name>`: collect only the sources of that schedule (`schedules:` in the YAML);
+#   this is how the lines written by `umucollect cron install` call it.
+# - A lock file prevents overlapping runs for the same project: a run waits (up to 2 hours)
+#   for the previous one to finish, e.g. when two schedules start at the same time.
 # - After the run, `umucollect stats` writes a summary of the project to the log and to
 #   <paths.base>/stats/ (stats.txt, stats.json, stats.csv), overwritten every run so a web page
 #   can link to it.
@@ -19,8 +22,11 @@
 
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 <project.yaml>" >&2
+RUN_ARGS=()
+if [[ $# -eq 3 && "$2" == "--schedule" ]]; then
+  RUN_ARGS=(--schedule "$3")
+elif [[ $# -ne 1 ]]; then
+  echo "Usage: $0 <project.yaml> [--schedule <name>]" >&2
   exit 2
 fi
 
@@ -56,8 +62,8 @@ mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/daily_collect_$(date +%Y%m%d_%H%M%S).log"
 
 exec 9>"$LOG_DIR/.daily_collect.lock"
-if ! flock -n 9; then
-  echo "$(date -Iseconds) another run is still in progress; skipping" >> "$LOG_FILE"
+if ! flock -w 7200 9; then
+  echo "$(date -Iseconds) another run has been in progress for 2 hours; skipping" >> "$LOG_FILE"
   exit 0
 fi
 
@@ -85,7 +91,7 @@ status=0
   echo "python=$("$VENV/bin/python" --version)"
   echo
 
-  "$VENV/bin/umucollect" run "$CONFIG" || status=$?
+  "$VENV/bin/umucollect" run "$CONFIG" "${RUN_ARGS[@]}" || status=$?
 
   echo
 

@@ -173,18 +173,27 @@ def run_pipeline(
     *,
     echo: Callable[[str], None] = print,
     run_id: str | None = None,
+    schedule: str | None = None,
 ) -> list[str]:
     """Run every step of the project pipeline and write its manifest.
+
+    With `schedule` (a name of `schedules:` in the YAML, as cron runs it), `collect` only
+    collects the sources of that schedule; the other steps work as always (on the latest run of
+    every source and platform).
 
     Returns the problems that did not stop the run (sources that failed in `collect`).
     Raises StepFailed when a step fails unexpectedly (the manifest is written anyway).
     """
     run_id = run_id or new_run_id()
+    collect_config = config
+    if schedule is not None:
+        collect_config = config.model_copy(update={"sources": config.sources_of_schedule(schedule)})
     started_run = datetime.now(UTC)
     problems: list[str] = []
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "project_id": config.project.id,
+        "schedule": schedule,
         "started_at": started_run.isoformat(),
         "steps": [],
     }
@@ -197,7 +206,7 @@ def run_pipeline(
             manifest["steps"].append(record)
 
             try:
-                result = STEPS[step](config, run_id)
+                result = STEPS[step](collect_config if step == "collect" else config, run_id)
             except Exception as error:
                 record.update(status="failed", error=f"{type(error).__name__}: {error}")
                 raise StepFailed(step, f"{type(error).__name__}: {error}") from error

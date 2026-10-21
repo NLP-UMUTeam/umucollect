@@ -1,7 +1,7 @@
 # BBK Live: official account on Instagram, X, TikTok, Facebook and YouTube, in a single project
-# and a single database, collected every day by cron:
+# and a single database, collected by cron twice a day:
 #
-#   0 8 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/bbklive.yaml
+#   umucollect cron install projects/bbklive.yaml   # writes the crontab lines from `schedules:`
 #
 # Run by hand:  umucollect run projects/bbklive.yaml
 #
@@ -69,12 +69,18 @@ credentials:
     type: api_key
     env: YOUTUBE_API_KEY
 
+# When it is collected (server time); `umucollect cron install` turns it into crontab lines.
+schedules:
+  twice_daily: "0 8,20 * * *"
+schedule: twice_daily
+
 account_defaults:
   posts: 5                 # at most 5 posts per platform on every run
   comments_per_post: 50    # comments per post; Apify also caps the total (`max_results`)
   since_days: 7            # only posts of the last 7 days: the new ones, and the recent ones
                            # again (updated metrics and new comments)
   # replies: true          # replies to comments (default true)
+  # schedule_by_platform: {youtube: twice_daily}   # another schedule for some platforms
   # The Actor and its input come from src/umucollect/config/accounts.py; they can be changed
   # here per <platform>_<kind>, e.g.:
   # sources:

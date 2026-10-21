@@ -16,6 +16,8 @@ A project is described in a YAML file and run with a single command.
 * Accounts written once (`accounts:`), with a category, expanded into the sources of each
   platform; daily collection of the last days' posts (new ones and updated recent ones).
 * Search by terms or hashtags (`queries:`) on X, TikTok, Instagram and YouTube, newest first.
+* Scheduling from the YAML (`schedules:`), per project, platform or query, installed in the
+  crontab with `umucollect cron install`.
 * Platforms: Instagram, X/Twitter, TikTok and Facebook through [Apify](https://apify.com) Actors,
   and YouTube through the official YouTube Data API (by channel or by keyword search).
 * Raw data is never overwritten: every collection run has its own run id and raw file.
@@ -128,15 +130,39 @@ umucollect export <yaml> --dataset comments --format jsonl \
 
 ## Scheduled runs
 
-`scripts/daily_collect.sh <project.yaml>` runs `umucollect run` with the repo's `.venv` and
-`.env`, writes a dated log to `<paths.base>/logs/` ending with the `umucollect stats` summary,
-also saves that summary to `<paths.base>/stats/` (`stats.txt`, `stats.json`, `stats.csv`,
-overwritten every run, so a web page can link to the folder), never lets two runs of the same project overlap, and returns the exit code of `run`. Example
-crontab line:
+When a project collects is set in its YAML, and `umucollect cron install` writes it to the
+user's crontab; no need to edit the crontab by hand:
 
-```text
-0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/bbklive.yaml
+```yaml
+schedules:                      # name -> cron expression (minute hour day month weekday, server time)
+  twice_daily: "0 8,20 * * *"
+  noon: "0 12 * * *"
+schedule: twice_daily           # default schedule of every source
+account_defaults:
+  schedule_by_platform: {youtube: noon}   # optional: another schedule for some platforms
+queries:
+  - {id: q29n, terms: ["29N"], schedule: noon}   # optional: per query (or per source)
 ```
+
+```bash
+umucollect cron show projects/<p>.yaml      # the lines that would be installed
+umucollect cron install projects/<p>.yaml   # install or update them (run again after editing)
+umucollect cron remove projects/<p>.yaml    # remove them
+```
+
+Each schedule used by some source becomes one crontab line that runs
+`scripts/daily_collect.sh <yaml> --schedule <name>`. The project's lines live between two marker
+comments (`# >>> umucollect <project>` ... `# <<< umucollect <project>`); `install` replaces only
+that block and keeps the rest of the crontab. `umucollect run <yaml> --schedule <name>` collects
+only the sources of that schedule (media, normalize and index work as always). A chained source
+must have the same schedule as the source it takes its input from (checked by `validate`).
+
+`scripts/daily_collect.sh <project.yaml> [--schedule <name>]` runs `umucollect run` with the
+repo's `.venv` and `.env`, writes a dated log to `<paths.base>/logs/` ending with the
+`umucollect stats` summary, also saves that summary to `<paths.base>/stats/` (`stats.txt`,
+`stats.json`, `stats.csv`, overwritten every run, so a web page can link to the folder), waits
+(up to 2 hours) if another run of the same project is in progress, and returns the exit code of
+`run`. Errors before the log starts go to `<paths.base>/logs/cron.log`.
 
 ## Project configuration
 

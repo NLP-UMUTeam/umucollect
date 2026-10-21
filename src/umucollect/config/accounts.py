@@ -393,6 +393,8 @@ def expand_accounts(accounts: list[Any], defaults: Any, credentials: list[Any]) 
                         "credential": credential,
                         "account": account.id,
                         "category": account.category,
+                        # None: the project's default schedule.
+                        "schedule": defaults.schedule_by_platform.get(platform),
                     }
                 )
 

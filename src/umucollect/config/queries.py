@@ -213,6 +213,7 @@ def expand_queries(queries: list[Any], credential_for) -> list[dict]:
                         "credential": credential_for(provider),
                         "category": query.category,
                         "query": " | ".join(query.terms),
+                        "schedule": query.schedule,
                     }
                 )
 
