@@ -49,7 +49,7 @@ def test_one_cron_line_per_used_schedule(tmp_path):
 
     assert block[0].startswith("# >>> umucollect bbk (from ")
     assert block[-1] == "# <<< umucollect bbk"
-    script = cron.DAILY_SCRIPT
+    script = cron.CRON_SCRIPT
     assert block[1:-1] == [
         (
             f"0 8,20 * * * {script} {yaml_file} --schedule twice_daily "

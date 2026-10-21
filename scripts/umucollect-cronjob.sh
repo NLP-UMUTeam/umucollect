@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Run a UMUCollect project and keep a dated log.
+# Run a UMUCollect project (as cron does) and keep a dated log.
 #
 # Usage:
-#   scripts/daily_collect.sh <project.yaml> [--schedule <name>]
+#   scripts/umucollect-cronjob.sh <project.yaml> [--schedule <name>]
 #
-# Example crontab line, every day at 06:00:
-#   0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/project.yaml
+# The crontab lines are written by `umucollect cron install <project.yaml>` from `schedules:` in
+# the YAML. By hand, e.g. every day at 06:00:
+#   0 6 * * * /path/to/umucollect/scripts/umucollect-cronjob.sh /path/to/umucollect/projects/project.yaml
 #
 # Notes:
 # - Uses the virtual environment in <repo>/.venv, unless UMUCOLLECT_VENV is set.
 # - Runs from the repository root so the project .env file can be loaded.
-# - Logs are written to <paths.base>/logs/ for the selected project.
+# - Logs are written to <paths.base>/logs/umucollect-cronjob_<date>.log (older ones, from when
+#   the script was daily_collect.sh, are daily_collect_<date>.log).
 # - `--schedule <name>`: collect only the sources of that schedule (`schedules:` in the YAML);
 #   this is how the lines written by `umucollect cron install` call it.
 # - A lock file prevents overlapping runs for the same project: a run waits (up to 2 hours)
@@ -59,9 +61,9 @@ print(config.paths.base)
 LOG_DIR="$BASE/logs"
 mkdir -p "$LOG_DIR"
 
-LOG_FILE="$LOG_DIR/daily_collect_$(date +%Y%m%d_%H%M%S).log"
+LOG_FILE="$LOG_DIR/umucollect-cronjob_$(date +%Y%m%d_%H%M%S).log"
 
-exec 9>"$LOG_DIR/.daily_collect.lock"
+exec 9>"$LOG_DIR/.umucollect-cronjob.lock"
 if ! flock -w 7200 9; then
   echo "$(date -Iseconds) another run has been in progress for 2 hours; skipping" >> "$LOG_FILE"
   exit 0

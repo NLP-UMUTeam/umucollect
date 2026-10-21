@@ -11,7 +11,7 @@ Cron from the project YAML: `umucollect cron show|install|remove <yaml>`.
       - {id: q29n, terms: ["29N"], schedule: noon}   # optional, per query
 
 Each schedule used by some source becomes one line of the user's crontab, which runs
-`scripts/daily_collect.sh <yaml> --schedule <name>` (log in `<base>/logs/`). The lines of a project
+`scripts/umucollect-cronjob.sh <yaml> --schedule <name>` (log in `<base>/logs/`). The lines of a project
 live in a block between two marker comments; `install` replaces only that block (the rest of the
 crontab is kept as it is) and `remove` deletes it. Running `install` twice gives the same crontab.
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 from umucollect.config.schema import UMUCollectProjectConfig
 
 REPO_DIR = Path(__file__).resolve().parents[3]
-DAILY_SCRIPT = REPO_DIR / "scripts" / "daily_collect.sh"
+CRON_SCRIPT = REPO_DIR / "scripts" / "umucollect-cronjob.sh"
 
 
 class CronError(RuntimeError):
@@ -42,7 +42,7 @@ def cron_lines(config: UMUCollectProjectConfig, config_path: str | Path) -> list
     cron_log = Path(config.paths.base) / "logs" / "cron.log"
     used = {source.schedule for source in config.sources}
     return [
-        f"{' '.join(expression.split())} {DAILY_SCRIPT} {config_file} --schedule {name} "
+        f"{' '.join(expression.split())} {CRON_SCRIPT} {config_file} --schedule {name} "
         f">> {cron_log} 2>&1"
         for name, expression in config.schedules.items()
         if name in used

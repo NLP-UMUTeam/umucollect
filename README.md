@@ -151,13 +151,14 @@ umucollect cron remove projects/<p>.yaml    # remove them
 ```
 
 Each schedule used by some source becomes one crontab line that runs
-`scripts/daily_collect.sh <yaml> --schedule <name>`. The project's lines live between two marker
+`scripts/umucollect-cronjob.sh <yaml> --schedule <name>`. The project's lines live between two marker
 comments (`# >>> umucollect <project>` ... `# <<< umucollect <project>`); `install` replaces only
 that block and keeps the rest of the crontab. `umucollect run <yaml> --schedule <name>` collects
 only the sources of that schedule (media, normalize and index work as always). A chained source
 must have the same schedule as the source it takes its input from (checked by `validate`).
 
-`scripts/daily_collect.sh <project.yaml> [--schedule <name>]` runs `umucollect run` with the
+`scripts/umucollect-cronjob.sh <project.yaml> [--schedule <name>]` (formerly
+`daily_collect.sh`) runs `umucollect run` with the
 repo's `.venv` and `.env`, writes a dated log to `<paths.base>/logs/` ending with the
 `umucollect stats` summary, also saves that summary to `<paths.base>/stats/` (`stats.txt`,
 `stats.json`, `stats.csv`, overwritten every run, so a web page can link to the folder), waits
