@@ -64,6 +64,7 @@ def collect_source_raw(
             "input": result["input"],
             "items": result["items"],
             "linked_datasets": result["linked_datasets"],
+            "apify_run": result.get("apify_run"),
         }
 
     elif source.platform == "twitter" and source.backend == "apify":
@@ -73,6 +74,7 @@ def collect_source_raw(
             "actor_id": result["actor_id"],
             "input": result["input"],
             "items": result["items"],
+            "apify_run": result.get("apify_run"),
         }
 
     else:
@@ -108,13 +110,29 @@ class CollectResult:
     path: Path | None = None
     error: str | None = None
     skipped: str | None = None
+    # Apify run metadata of a failed source (a failed run also costs money).
+    failed_run: dict[str, Any] | None = None
 
 
 def payload_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Items of a raw payload in both layouts (Instagram `runs` and generic `items`)."""
+    """Main items of a raw payload: Apify items (Instagram `runs` or generic `items`), videos of
+    a YouTube channel, or results of a YouTube search."""
     if "runs" in payload:
         return [item for run in payload.get("runs") or [] for item in run.get("items") or []]
+    if "video_pages" in payload:
+        return [video for page in payload["video_pages"] for video in page.get("items") or []]
+    if "responses" in payload:
+        return [
+            item
+            for entry in payload["responses"]
+            for item in (entry.get("response") or {}).get("items") or []
+        ]
     return list(payload.get("items") or [])
+
+
+def uses_apify(source: SourceConfig) -> bool:
+    """Whether a source is collected through Apify (and so has a cost per result)."""
+    return source.backend in ("apify", "actor")
 
 
 def resolve_chained_source(
@@ -162,17 +180,29 @@ def resolve_chained_source(
     return source.model_copy(update={"options": options})
 
 
+def apify_runs(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Apify run metadata (id, Actor build, cost...) stored in a raw payload, in both layouts.
+
+    Empty for sources that do not use Apify (YouTube API) and for raw files collected before the
+    run metadata was recorded.
+    """
+    runs = [run.get("apify_run") for run in payload.get("runs") or []]
+    runs.append(payload.get("apify_run"))
+    return [run for run in runs if run]
+
+
 def collect_all_raw(
     config: UMUCollectProjectConfig,
     *,
     source_id: str | None = None,
+    run_id: str | None = None,
 ) -> list[CollectResult]:
     """Collect all (or one) sources. All sources in one call share the same run id.
 
     Sources run in YAML order; a source with `inputs_from` uses the items of a source collected
     before it in this run. A failing source is reported and the others go on.
     """
-    run_id = new_run_id()
+    run_id = run_id or new_run_id()
     collected: dict[str, dict[str, Any]] = {}
     results: list[CollectResult] = []
     sources = list(select_sources(config, source_id))
@@ -199,7 +229,8 @@ def collect_all_raw(
             path = collect_source_raw(config, effective, run_id=run_id)
         except Exception as error:  # noqa: BLE001 - report and go on with the next source
             message = f"{type(error).__name__}: {error}"[:1000]
-            results.append(CollectResult(source.id, error=message))
+            failed_run = getattr(error, "run", None) or None
+            results.append(CollectResult(source.id, error=message, failed_run=failed_run))
             continue
 
         collected[source.id] = read_json(path)

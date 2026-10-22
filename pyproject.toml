@@ -34,3 +34,7 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.flake8-bugbear]
+# typer declares CLI options as default values.
+extend-immutable-calls = ["typer.Option", "typer.Argument"]

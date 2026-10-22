@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ProjectConfig(BaseModel):
@@ -109,11 +109,45 @@ class SourceConfig(BaseModel):
     params: dict = Field(default_factory=dict)
 
 
+class FieldRule(BaseModel):
+    # Whitelist: keep only these fields (plus the core ids and links), ignoring the profile.
+    include: list[str] | None = None
+    # Add these fields to the profile (e.g. profile minimal + hashtags). Dotted paths allowed.
+    add: list[str] | None = None
+    # Blacklist: remove these fields. Dotted paths allowed (e.g. metrics.saves).
+    exclude: list[str] | None = None
+
+
 class NormalizationConfig(BaseModel):
+    """Which fields of the normalized records are kept (see umucollect/normalize/fields.py)."""
+
     enabled: bool = True
     schema_name: str = Field(default="umu_social_item", alias="schema")
-    keep_raw: bool = True
+    # minimal: fields for stats and exports; standard: all common fields + extra, no raw;
+    # full: also the original raw item.
+    profile: Literal["minimal", "standard", "full"] = "standard"
+    # Override the profile for the raw item and the platform-specific fields (None: profile).
+    keep_raw: bool | None = None
+    keep_extra: bool | None = None
+    fields: dict[Literal["account", "post", "comment"], FieldRule] = Field(default_factory=dict)
     export_schemaorg_blogposting: bool = False
+
+    @model_validator(mode="after")
+    def _known_fields(self) -> NormalizationConfig:
+        from umucollect.normalize.fields import check_field, check_not_core
+
+        for record_type, rule in self.fields.items():
+            if rule.include and rule.add:
+                raise ValueError(
+                    f"normalization.fields.{record_type}: use either include (only these fields) "
+                    f"or add (profile plus these fields), not both"
+                )
+            for path in [*(rule.include or []), *(rule.add or [])]:
+                check_field(record_type, path)
+            for path in rule.exclude or []:
+                check_field(record_type, path)
+                check_not_core(record_type, path)
+        return self
 
 
 class DeduplicationConfig(BaseModel):
@@ -121,16 +155,42 @@ class DeduplicationConfig(BaseModel):
     keys: list[str] = Field(default_factory=lambda: ["url"])
 
 
+EXPORT_DATASETS = ("accounts", "posts", "comments", "media", "snapshots")
+EXPORT_DATASET_ALIASES = {"normalized_items": "posts"}
+
+
+class ExportFilters(BaseModel):
+    platforms: list[str] | None = None
+    # Collected since (first time the record was seen): yesterday, today, 7d or an ISO date.
+    since: str | None = None
+    # Published since (created_at of the post or comment); same formats.
+    published_since: str | None = None
+    # Only these accounts: handle of the account, or author of the post or comment.
+    accounts: list[str] | None = None
+
+
 class ExportConfig(BaseModel):
     id: str
     format: Literal["jsonl", "csv", "sqlite", "database"]
-    dataset: str = "normalized_items"
+    dataset: str = "posts"
+    # Placeholders: {base}, {id}, {run_id}, {date}. Default: {base}/exports/{id}_{run_id}.<format>
     path: str | None = None
+    # Dotted paths into each record (e.g. metrics.likes, extra.isPinned, media_refs.0).
+    # None: the whole record (jsonl) or the main columns of the table (csv).
     fields: list[str] | None = None
+    filters: ExportFilters = Field(default_factory=ExportFilters)
     target: dict | None = None
 
+    @field_validator("dataset")
+    @classmethod
+    def _known_dataset(cls, value: str) -> str:
+        value = EXPORT_DATASET_ALIASES.get(value, value)
+        if value not in EXPORT_DATASETS:
+            raise ValueError(f"dataset must be one of {', '.join(EXPORT_DATASETS)}")
+        return value
 
-PipelineStep = Literal["collect", "media", "normalize", "index"]
+
+PipelineStep = Literal["collect", "media", "normalize", "index", "export"]
 
 
 class PipelineConfig(BaseModel):

@@ -49,7 +49,7 @@ def run_twitter_apify_source(
 
     client = ApifyClient(token=credential.value)
 
-    items = client.run_actor_sync_get_dataset_items(
+    result = client.run_actor(
         actor_id=actor_id,
         actor_input=actor_input,
         timeout_seconds=timeout_seconds,
@@ -59,7 +59,8 @@ def run_twitter_apify_source(
         "actor_id": actor_id,
         "link": source.link,
         "input": actor_input,
-        "items": items,
+        "items": result.items,
+        "apify_run": result.run,
     }
 
 

@@ -69,16 +69,18 @@ def run_apify_actor_source(
 
     client = ApifyClient(token=credential.value)
 
-    items = client.run_actor_sync_get_dataset_items(
+    result = client.run_actor(
         actor_id=actor_id,
         actor_input=actor_input,
         timeout_seconds=timeout_seconds,
         memory_mbytes=memory_mbytes,
     )
+    items = result.items
 
     return {
         "actor_id": actor_id,
         "input": actor_input,
         "items": items,
         "linked_datasets": fetch_linked_datasets(client, items),
+        "apify_run": result.run,
     }

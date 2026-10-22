@@ -22,8 +22,15 @@ A project is described in a YAML file and run with a single command.
   registered in the database and linked to its account or post. Full YouTube videos are
   downloaded with `yt-dlp`; separate Facebook video and audio tracks are merged with ffmpeg.
 * Common format for accounts, posts and comments of every platform, with comment threads
-  (replies linked to their parent).
+  (replies linked to their parent). Which fields are kept is configurable in the YAML (profiles,
+  whitelist / blacklist of fields); the raw data always keeps everything.
 * Metric history: every run stores a snapshot of followers, likes, views, etc.
+* Statistics from the console (`umucollect stats`): totals, what is new, coverage of comments and
+  media, Apify cost per platform/source, evolution over time and top content.
+* Exports to CSV or JSON Lines (`umucollect export`), defined in the YAML: dataset, fields and
+  filters (platforms, accounts, dates).
+* Provenance and cost: Apify Actors run asynchronously (no 5-minute limit); the Actor build and
+  the real cost of every run are stored with the raw data, and every `run` writes a manifest.
 
 ## Requirements
 
@@ -60,12 +67,69 @@ unexpected error in any other step stops the run. Each step can also be run on i
 | `umucollect media <yaml>` | Downloads the media referenced in the latest raw run of each source. |
 | `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments. `--run` picks a run. |
 | `umucollect index <yaml>` | Loads the normalized records into SQLite. `--platform` and `--run` restrict it. |
+| `umucollect export <yaml>` | Writes the `exports:` of the YAML to CSV or JSON Lines (optional pipeline step `export`). |
+
+Every `run` writes a manifest, `{base}/manifests/<run_id>.json`, whatever its outcome: steps,
+durations, problems and, per source, what was collected and its Apify cost.
+
+## Statistics
+
+```bash
+umucollect stats <yaml>                         # summary table, accounts and last run
+umucollect stats <yaml> --by source             # group by platform (default), source or account
+umucollect stats <yaml> --since 7d --top 10     # what is new in the last 7 days, top 10 posts/comments
+umucollect stats <yaml> --history               # followers and post metrics in every run
+umucollect stats <yaml> --fields                # % of records that have each field
+umucollect stats <yaml> --format json           # everything as JSON (csv: the main table)
+```
+
+`stats` only reads the project (database, raw files and manifests). The main table has one row
+per platform, source or account and a totals row: accounts, posts and comments (with how many
+are new since `--since`, by default the last 24 hours), % of declared comments actually collected,
+downloaded files, % of successful downloads, size, number of runs, Apify cost in USD and last
+collection date. The cost comes from the Apify run metadata stored in the raw files
+(`apify_run.usageTotalUsd`); sources that do not use Apify (the YouTube API) cost 0, and runs
+collected before costs were recorded show `?`.
+
+## Exports
+
+Exports are defined in the `exports:` block of the YAML and written with `umucollect export <yaml>`
+(all of them, or one with `--id`), or as a step of `run` by adding `export` to `pipeline.steps`:
+
+```yaml
+exports:
+  - id: posts_csv
+    format: csv                 # csv | jsonl
+    dataset: posts              # accounts | posts | comments | media | snapshots
+    fields: [platform, author_handle, created_at, text_raw, metrics.likes, metrics.views]
+    filters:
+      platforms: [instagram, tiktok]
+      accounts: [bilbaobbklive]      # account handle, or author of posts/comments
+      since: 7d                      # collected since: yesterday, today, 7d or a date
+      published_since: 2026-09-01    # published since (posts and comments)
+    path: "{base}/exports/{id}_{date}.csv"   # {base}, {id}, {run_id}, {date}
+```
+
+- `fields` are dotted paths into each record (`metrics.likes`, `extra.isPinned`, `media_refs.0`).
+  Without `fields`, JSON Lines gets the whole record and CSV the main columns of the table.
+- Records also carry `first_seen_at`, `last_seen_at` and `seen_count`. In CSV, lists and dicts are
+  written as JSON and missing values as empty cells (a real 0 stays 0).
+- Default path: `{base}/exports/{id}_{run_id}.<format>`. Exports only read the database.
+
+Ad-hoc exports, without touching the YAML:
+
+```bash
+umucollect export <yaml> --dataset comments --format jsonl \
+  --fields platform,author_handle,likes,text_raw --platform instagram --since 7d --out comments.jsonl
+```
 
 ## Scheduled runs
 
 `scripts/daily_collect.sh <project.yaml>` runs `umucollect run` with the repo's `.venv` and
-`.env`, writes a dated log to `<paths.base>/logs/` with a summary of the database, never lets two
-runs of the same project overlap, and returns the exit code of `run`. Example crontab line:
+`.env`, writes a dated log to `<paths.base>/logs/` ending with the `umucollect stats` summary,
+also saves that summary to `<paths.base>/stats/` (`stats.txt`, `stats.json`, `stats.csv`,
+overwritten every run, so a web page can link to the folder), never lets two runs of the same project overlap, and returns the exit code of `run`. Example
+crontab line:
 
 ```text
 0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/bbklive.yaml
@@ -176,6 +240,7 @@ Normalization and media extraction depend on the Actor's output format. Supporte
 {base}/normalized/<platform>/<run_id>/comments.jsonl
 {media}/<platform>/<account|post>/<id>/...            downloaded files ({media} = storage.media.path)
 {base}/db.sqlite                                      project database
+{base}/manifests/<run_id>.json                        what each run did, its problems and its cost
 {base}/logs/
 ```
 
@@ -199,14 +264,51 @@ versions (`raw/<source_id>/<platform>_raw.json`) are read as the run `legacy`.
 | `media` | Downloaded files: owner, role, path (relative to `storage.media.path`), sha256, run id, status. |
 
 Records have ids like `instagram:post:<id>`, a `platform` column, the main fields as columns and
-the whole record in `data_json` (common fields, platform-specific fields in `extra`, and the raw
-item in `raw`). Rules: dates in UTC ISO 8601; `null` only when the platform does not provide a
+the whole record in `data_json` (the fields kept by the `normalization:` block, see below). Rules: dates in UTC ISO 8601; `null` only when the platform does not provide a
 value (a real 0 stays 0); counters given as text are converted to numbers.
 
 ```bash
 sqlite3 -header -column /data/umucollect-projects/bbklive/db.sqlite \
   "select platform, handle, followers from accounts order by followers desc"
 ```
+
+## Normalization
+
+`normalize` turns the raw data into accounts, posts and comments with common fields. The
+`normalization:` block of the YAML decides which fields are kept in `normalized/` and in the
+database; the raw files always keep everything, so a field can be brought back by changing the
+YAML and normalizing again.
+
+```yaml
+normalization:
+  profile: standard        # minimal | standard (default) | full
+  keep_raw: false          # optional, overrides the profile
+  keep_extra: true         # optional, overrides the profile
+  fields:                  # optional, per record type: account, post, comment
+    post:    {add: [hashtags, location], exclude: [metrics.saves]}   # profile + these - these
+    comment: {include: [text_raw, created_at, author_handle, likes]} # only these
+```
+
+| Profile | Keeps |
+|---|---|
+| `full` | Every common field, `extra` (platform-specific fields) and `raw` (the original item). |
+| `standard` | Every common field and `extra`, without `raw` (it is already in `raw/`). Default. |
+| `minimal` | What statistics and exports use: text, dates, author, main metrics and media links. |
+
+- Per record type, choose fields by name:
+  - `include` (whitelist): keep **only** these fields, ignoring the profile;
+  - `add`: the profile **plus** these fields (e.g. `minimal` plus `hashtags`);
+  - `exclude` (blacklist): the profile (or the whitelist) **minus** these fields.
+
+  `include` and `add` cannot be used together. All accept dotted paths inside dict fields
+  (`metrics.likes`, `extra.isPinned`).
+- Ids and links between records (`id`, `platform`, native ids, `post_id`, `post_url`,
+  `parent_comment_id`, `depth`, `collection`, and `url` of posts) are always kept: deduplication,
+  indexing and linking comments to their posts need them. `umucollect validate` rejects unknown
+  fields and attempts to exclude these.
+
+On the BBK Live example, normalized files take 588 KB with `full`, 268 KB with `standard` and
+120 KB with `minimal` (raw data: 484 KB).
 
 ## Credentials
 

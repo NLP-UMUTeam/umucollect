@@ -67,7 +67,7 @@ def run_instagram_apify_source(
 
     explicit_input = source.options.get("input")
     if explicit_input:
-        items = client.run_actor_sync_get_dataset_items(
+        result = client.run_actor(
             actor_id=actor_id,
             actor_input=explicit_input,
             timeout_seconds=timeout_seconds,
@@ -82,7 +82,8 @@ def run_instagram_apify_source(
                     "resultsType": explicit_input.get("resultsType"),
                     "resultsLimit": explicit_input.get("resultsLimit"),
                     "input": explicit_input,
-                    "items": items,
+                    "items": result.items,
+                    "apify_run": result.run,
                 }
             ],
         }
@@ -103,7 +104,7 @@ def run_instagram_apify_source(
             "resultsType": results_type,
         }
 
-        items = client.run_actor_sync_get_dataset_items(
+        result = client.run_actor(
             actor_id=actor_id,
             actor_input=actor_input,
             timeout_seconds=timeout_seconds,
@@ -115,7 +116,8 @@ def run_instagram_apify_source(
                 "resultsType": results_type,
                 "resultsLimit": results_limit,
                 "input": actor_input,
-                "items": items,
+                "items": result.items,
+                "apify_run": result.run,
             }
         )
 

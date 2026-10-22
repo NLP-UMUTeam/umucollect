@@ -35,7 +35,24 @@ media:
     subtitle_langs: ["es", "eu", "en", ".*-orig"]
 
 pipeline:
-  steps: [collect, media, normalize, index]
+  steps: [collect, media, normalize, index]   # add `export` to write the exports below on every run
+
+normalization:
+  profile: standard        # minimal | standard (default) | full
+  # fields:                # optional, per record type (account, post, comment), e.g.:
+  #   post:    {add: [hashtags], exclude: [music, tagged_users]}   # profile + these - these
+  #   comment: {include: [text_raw, likes, author_handle, created_at]}  # only these
+
+exports:
+  - id: posts
+    format: csv
+    dataset: posts
+    fields: [platform, author_handle, created_at, post_type, text_raw,
+             metrics.likes, metrics.comments, metrics.shares, metrics.views, url]
+  - id: comments
+    format: jsonl
+    dataset: comments
+    fields: [platform, post_id, parent_comment_id, depth, author_handle, created_at, likes, text_raw]
 
 credentials:
   - id: apify_main

@@ -9,7 +9,9 @@ it needs; only files with records are written:
     {normalized}/<platform>/<run_id>/comments.jsonl
 
 Every record keeps the source it comes from in `collection.source_id`. The raw data stays per
-source in {raw}/<source_id>/<run_id>.json.
+source in {raw}/<source_id>/<run_id>.json. Which fields are written is set by the `normalization:`
+block of the YAML (profile minimal / standard / full and per-type include / exclude); see
+umucollect/normalize/fields.py.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.io.json import read_json, write_jsonl
 from umucollect.media import extract_media_refs
 from umucollect.normalize import UnsupportedPayload, normalize_payload
+from umucollect.normalize.fields import apply_field_policy
 from umucollect.pipeline.runs import list_raw_runs, raw_run_path, resolve_run_id
 
 PLATFORMS = ("instagram", "twitter", "tiktok", "facebook", "youtube")
@@ -157,6 +160,8 @@ def normalize_all(
     for (platform, source_run), records in sorted(groups.items()):
         records = _deduplicate(records)
         _set_depth([record for record in records if record["record_type"] == "comment"])
+        # Keep only the fields the YAML asks for (normalization.profile / fields).
+        records = [apply_field_policy(record, config.normalization) for record in records]
 
         output_dir = normalized_root(config) / platform / source_run
         counts = {}
