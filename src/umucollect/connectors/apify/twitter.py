@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from umucollect.config.schema import SourceConfig
-from umucollect.connectors.apify.client import ApifyClient
+from umucollect.connectors.apify.client import ApifyClient, run_limits
 from umucollect.credentials import CredentialResolver
 
 DEFAULT_TWITTER_ACTOR_ID = "61RPP7dywgiy0JPD0"
@@ -53,6 +53,7 @@ def run_twitter_apify_source(
         actor_id=actor_id,
         actor_input=actor_input,
         timeout_seconds=timeout_seconds,
+        **run_limits(source.options),
     )
 
     return {

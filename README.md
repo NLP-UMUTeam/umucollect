@@ -13,6 +13,11 @@ A project is described in a YAML file and run with a single command.
 ## Features
 
 * YAML-based project configuration; secrets are read from environment variables (`.env`).
+* Accounts written once (`accounts:`), with a category, expanded into the sources of each
+  platform; daily collection of the last days' posts (new ones and updated recent ones).
+* Search by terms or hashtags (`queries:`) on X, TikTok, Instagram and YouTube, newest first.
+* Scheduling from the YAML (`schedules:`), per project, platform or query, installed in the
+  crontab with `umucollect cron install`.
 * Platforms: Instagram, X/Twitter, TikTok and Facebook through [Apify](https://apify.com) Actors,
   and YouTube through the official YouTube Data API (by channel or by keyword search).
 * Raw data is never overwritten: every collection run has its own run id and raw file.
@@ -125,15 +130,40 @@ umucollect export <yaml> --dataset comments --format jsonl \
 
 ## Scheduled runs
 
-`scripts/daily_collect.sh <project.yaml>` runs `umucollect run` with the repo's `.venv` and
-`.env`, writes a dated log to `<paths.base>/logs/` ending with the `umucollect stats` summary,
-also saves that summary to `<paths.base>/stats/` (`stats.txt`, `stats.json`, `stats.csv`,
-overwritten every run, so a web page can link to the folder), never lets two runs of the same project overlap, and returns the exit code of `run`. Example
-crontab line:
+When a project collects is set in its YAML, and `umucollect cron install` writes it to the
+user's crontab; no need to edit the crontab by hand:
 
-```text
-0 6 * * * /path/to/umucollect/scripts/daily_collect.sh /path/to/umucollect/projects/bbklive.yaml
+```yaml
+schedules:                      # name -> cron expression (minute hour day month weekday, server time)
+  twice_daily: "0 8,20 * * *"
+  noon: "0 12 * * *"
+schedule: twice_daily           # default schedule of every source
+account_defaults:
+  schedule_by_platform: {youtube: noon}   # optional: another schedule for some platforms
+queries:
+  - {id: q29n, terms: ["29N"], schedule: noon}   # optional: per query (or per source)
 ```
+
+```bash
+umucollect cron show projects/<p>.yaml      # the lines that would be installed
+umucollect cron install projects/<p>.yaml   # install or update them (run again after editing)
+umucollect cron remove projects/<p>.yaml    # remove them
+```
+
+Each schedule used by some source becomes one crontab line that runs
+`scripts/umucollect-cronjob.sh <yaml> --schedule <name>`. The project's lines live between two marker
+comments (`# >>> umucollect <project>` ... `# <<< umucollect <project>`); `install` replaces only
+that block and keeps the rest of the crontab. `umucollect run <yaml> --schedule <name>` collects
+only the sources of that schedule (media, normalize and index work as always). A chained source
+must have the same schedule as the source it takes its input from (checked by `validate`).
+
+`scripts/umucollect-cronjob.sh <project.yaml> [--schedule <name>]` (formerly
+`daily_collect.sh`) runs `umucollect run` with the
+repo's `.venv` and `.env`, writes a dated log to `<paths.base>/logs/` ending with the
+`umucollect stats` summary, also saves that summary to `<paths.base>/stats/` (`stats.txt`,
+`stats.json`, `stats.csv`, overwritten every run, so a web page can link to the folder), waits
+(up to 2 hours) if another run of the same project is in progress, and returns the exit code of
+`run`. Errors before the log starts go to `<paths.base>/logs/cron.log`.
 
 ## Project configuration
 
@@ -167,48 +197,93 @@ credentials:
     type: api_token
     env: APIFY_TOKEN
 
-sources:
-  - id: bbk_instagram_posts
-    platform: instagram
-    backend: apify
-    link: "https://www.instagram.com/bilbaobbklive/"
-    credential: apify_main
-    options:
-      actor_id: "apify/instagram-scraper"
-      input: {directUrls: ["https://www.instagram.com/bilbaobbklive/"], resultsType: posts, resultsLimit: 3}
+account_defaults:
+  posts: 5                 # at most 5 posts per platform on every run
+  comments_per_post: 50
+  since_days: 7            # only posts of the last 7 days (new ones + recent ones again)
 
-  - id: bbk_instagram_comments
-    platform: instagram
-    backend: apify
-    credential: apify_main
-    options:
-      actor_id: "apify/instagram-comment-scraper"
-      input: {resultsLimit: 50, includeNestedComments: true}
-      inputs_from:                      # take the post URLs collected above
-        source: bbk_instagram_posts
-        field: url
-        input_key: directUrls
+accounts:
+  - id: bbk
+    category: event
+    platforms:
+      instagram: bilbaobbklive
+      x: bilbaobbklive
+      tiktok: bilbaobbklive
+      facebook: bilbaobbkliveoficial
+      youtube: https://www.youtube.com/user/BilbaoBBKLiveOficial
 ```
 
-### Collecting another account
+### Accounts
 
-Everything about what is collected lives in the YAML; no code changes are needed. Copy the
-example and edit it:
+Each account is written once in `accounts:`, with a `category` (a free label kept in every
+record as `collection.category`, e.g. university, party, event) and its handle or URL on each
+platform. It is expanded into the usual sources: profile, posts and comments on Instagram, X,
+TikTok and Facebook (the profile always, even on days without new posts), and the channel on
+YouTube, with ids `<account>_<platform>_<kind>`
+(`bbk_instagram_posts`, `bbk_x_comments`...). Platforms where the account is not are left out.
 
-```bash
-cp examples/project.example.bbk.yaml projects/<name>.yaml
+`account_defaults` sets, for every account (and `posts`, `comments_per_post`, `replies` can be
+changed per account):
+
+| Option | Meaning |
+|---|---|
+| `posts` | Posts per platform on every run (default 5). |
+| `comments_per_post` | Comments per post (default 30), newest first (Instagram through `apify/instagram-scraper`, without replies; Facebook with `RECENT_ACTIVITY`; X `Latest`; YouTube by time; TikTok has no order option). Comment sources also get a total limit enforced by Apify (`max_results`): posts × comments, × 2 on Facebook with replies, which come as extra results without limit. |
+| `replies` | Collect replies to comments (default true). |
+| `replies_per_post`, `replies_since_days` | Instagram replies (see «Comment threads»); default 0 (off) and 2 days. |
+| `since_days` | Only posts published in the last N days, still at most `posts` (date filter of each Actor; `published_after` on YouTube). Run every day, it collects the new posts and revisits the recent ones. Without it, the latest `posts` whatever their date. |
+| `credentials` | Credential per provider (`apify`, `youtube`), only if there are several. |
+| `sources` | Changes per `<platform>_<kind>`: another `actor_id`, `input` keys merged into the Actor input, `max_results`, `max_charge_usd`, `timeout_seconds`, or YouTube options. |
+
+The Actors and their inputs are the templates in `src/umucollect/config/accounts.py`.
+`umucollect validate <yaml> --show-sources` prints every source as it will run. Hand-written
+`sources:` can be used too, alone or together with `accounts:` (they run first).
+
+To collect another account, add it to `accounts:` (or copy the example to
+`projects/<name>.yaml` for a new project), then `umucollect validate` and `umucollect run`.
+
+### Comment threads
+
+Every comment keeps its place in the thread (post → top-level comment → replies), so each text
+can be read with what it answers: `parent_comment_id`, `depth`, `root_comment_id` (top-level
+comment of the thread), `parent_missing` (the parent was not collected), `reply_to_handle` (who it
+answers: given by X; elsewhere the "@handle" at the start of the text or the parent's author),
+`is_creator` (written by the post's author) and `context_id` (id of the text it answers: the
+parent, or the post at depth 0). Exports of `comments` can add that text with
+`context.<field>`, `parent.<field>` and `post.<field>` (e.g. `context.text_raw`).
+
+Instagram: the comments source (newest first) gives no replies. `account_defaults.replies_per_post`
+(default 0, off) adds `<account>_instagram_replies` (`apify/instagram-comment-scraper`: the most
+relevant comments of each post with their replies, capped by Apify) for the posts of the last
+`replies_since_days` days (default 2).
+
+### Queries
+
+`queries:` collects posts found by search terms or hashtags, newest first, on X, TikTok,
+Instagram and YouTube (Facebook cannot be searched with the Actors used). Terms can be written
+with or without `#`; each platform uses what works best for it (checked with #29N):
+
+| Platform | Search |
+|---|---|
+| X | Advanced search as written (`since:` and `lang:` added), `Latest`. Without `#` it also finds the word in text. |
+| TikTok | Video search, `LATEST`, terms without `#` (with `#` it returns nothing). |
+| Instagram | The hashtag page of each term (`29N` → `/explore/tags/29n/`); the Actor has no keyword search. |
+| YouTube | Search `order: date`, plus statistics and comments of every video found. |
+
+```yaml
+queries:
+  - id: q29n
+    terms: ["29N", "elecciones generales"]
+    category: elections
+    platforms: [x, tiktok, instagram, youtube]   # default: all four
+    posts: 20                # per platform on every run (default 20)
+    comments_per_post: 0     # comments of each post found (default 0)
+    since_days: 1            # only posts of the last N days (default 1)
+    language: es             # optional: X and YouTube
 ```
 
-1. `project.id`, `project.name` and `paths.base` (one folder and one database per project).
-2. The account in every source: both `link` and the account inside `options.input`
-   (`directUrls`, `searchTerms: ["from:<handle> -filter:retweets"]`, `profiles`, `startUrls`;
-   the YouTube channel is the `link`). Handles can differ between platforms. `link` must point to
-   the account: it is also used to tell the account's own avatar and banner from those of people
-   who comment, which are not downloaded.
-3. Remove the sources of platforms where the account does not exist.
-
-Comment sources take their input from the post sources with `inputs_from`, so they need no
-changes. Then `umucollect validate projects/<name>.yaml` and `umucollect run projects/<name>.yaml`.
+Sources are `<query>_<platform>_search` (and `_comments`); every record keeps the terms in
+`collection.query`. See `src/umucollect/config/queries.py`.
 
 ### Sources
 
@@ -217,8 +292,11 @@ changes. Then `umucollect validate projects/<name>.yaml` and `umucollect run pro
 | `instagram` / `apify` | Instagram Actors (`apify/instagram-scraper`, `apify/instagram-comment-scraper`). |
 | `twitter` / `apify` | X/Twitter tweet Actor. |
 | `apify` / `actor` | Any Apify Actor: `options.actor_id` and `options.input` are sent as is. Extra datasets linked by the Actor (fields ending in `DatasetUrl`, e.g. TikTok comments) are also saved. |
-| `youtube` / `api` with `connector: channel` | A channel (`link` to `/@handle`, `/user/name` or `/channel/id`): channel data, latest `max_videos` videos (or `video_ids`), all comments and replies. |
+| `youtube` / `api` with `connector: channel` | A channel (`link` to `/@handle`, `/user/name` or `/channel/id`): channel data, latest `max_videos` videos (or `video_ids`; `published_after` keeps only videos from a date), all comments and replies. |
 | `youtube` / `api` | Keyword search (`options.query` or `options.queries`). |
+
+`options.max_results` and `options.max_charge_usd` limit any Apify source: Apify stops the Actor
+and charges nothing beyond them (run options `maxItems` and `maxTotalChargeUsd`).
 
 `options.inputs_from` fills an Actor input field from the items of another source collected
 earlier in the same run: `source`, `field` (item field to take), `input_key` (Actor input field)

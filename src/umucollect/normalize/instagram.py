@@ -7,7 +7,9 @@ from typing import Any
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
+    mentions_in,
     post_record,
     to_bool,
     to_count,
@@ -90,6 +92,7 @@ def _comment(
         text_raw=p.get("text"),
         likes=to_count(p.get("likesCount")),
         replies_count=to_count(p.get("repliesCount")),
+        mentions=clean_mentions(mentions_in(item.get("text"))),  # the Actor gives none
         extra=p.extra(),
         raw=item,
     )
@@ -123,7 +126,7 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
         post_type=_post_type(item),
         is_pinned=to_bool(p.get("isPinned")),
         hashtags=p.get("hashtags"),
-        mentions=p.get("mentions"),
+        mentions=clean_mentions(p.get("mentions")),
         tagged_users=tagged_users,
         location=location,
         music=p.get("musicInfo"),
@@ -154,12 +157,16 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def normalize_scraper_item(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """apify/instagram-scraper: profile (`details`) or post (`posts`)."""
+    """apify/instagram-scraper: profile (`details`), post (`posts`) or comment (`comments`)."""
     if item.get("error"):
         return []
 
     if "username" in item and "followersCount" in item:
         return [normalize_profile(item)]
+
+    # resultsType `comments`: the same comment format as apify/instagram-comment-scraper.
+    if "postUrl" in item and "shortCode" not in item:
+        return normalize_comment_scraper_item(item)
 
     if item.get("id"):
         return normalize_post(item)

@@ -408,6 +408,8 @@ def extract_youtube_search(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
 
 PAYLOAD_EXTRACTORS: dict[str, Callable[[dict[str, Any]], Iterator[MediaRef]]] = {
     "youtube/channel": extract_youtube_channel,
+    # Search with `details`: the videos found (thumbnail and full video), as in a channel.
+    "youtube/search": extract_youtube_channel,
 }
 
 

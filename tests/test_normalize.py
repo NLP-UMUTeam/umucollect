@@ -4,7 +4,7 @@ import pytest
 
 from umucollect.normalize import UnsupportedPayload, normalize_payload
 from umucollect.normalize.common import iso_duration_seconds, to_count, to_utc
-from umucollect.pipeline.normalize import _deduplicate, _set_depth
+from umucollect.pipeline.normalize import _deduplicate
 from umucollect.store import SQLiteStore
 
 # --- Rules ------------------------------------------------------------------------------
@@ -286,14 +286,18 @@ def test_unknown_actor_is_reported():
 
 
 def test_depth_from_parents():
+    from umucollect.normalize.thread import set_thread
+
     comments = [
-        {"comment_id": "a", "parent_comment_id": None, "depth": None},
-        {"comment_id": "b", "parent_comment_id": "a", "depth": None},
-        {"comment_id": "c", "parent_comment_id": "b", "depth": None},
-        {"comment_id": "d", "parent_comment_id": "missing", "depth": None},
+        {"platform": "x", "comment_id": "a", "parent_comment_id": None, "depth": None},
+        {"platform": "x", "comment_id": "b", "parent_comment_id": "a", "depth": None},
+        {"platform": "x", "comment_id": "c", "parent_comment_id": "b", "depth": None},
+        {"platform": "x", "comment_id": "d", "parent_comment_id": "missing", "depth": None},
     ]
-    _set_depth(comments)
+    set_thread(comments, [])
     assert [c["depth"] for c in comments] == [0, 1, 2, 1]
+    assert [c["root_comment_id"] for c in comments] == ["a", "a", "a", None]
+    assert [c["parent_missing"] for c in comments] == [False, False, False, True]
 
 
 # --- Store --------------------------------------------------------------------------------
@@ -388,3 +392,105 @@ def test_youtube_keyword_search_payload():
     assert post["title"] == "BBK Live 2026"
     assert post["created_at"] == "2026-07-12T10:00:00+00:00"
     assert post["extra"] == {"search_query": "bilbao bbk live"}
+
+
+def test_instagram_scraper_comments_results_type():
+    """apify/instagram-scraper with resultsType comments: one comment per item, newest first."""
+    from umucollect.normalize.instagram import normalize_scraper_item
+
+    [record] = normalize_scraper_item(
+        {
+            "id": "c1",
+            "postUrl": "https://www.instagram.com/p/AB/",
+            "commentUrl": "https://www.instagram.com/p/AB/c/c1",
+            "text": "genial",
+            "timestamp": "2026-10-20T07:50:06.000Z",
+            "ownerUsername": "fan",
+            "likesCount": 0,
+            "repliesCount": 0,
+            "replies": [],
+        }
+    )
+
+    assert record["record_type"] == "comment"
+    assert record["comment_id"] == "c1"
+    assert record["post_url"] == "https://www.instagram.com/p/AB/"
+    assert record["likes"] == 0
+
+
+def test_tiktok_comment_mentions_are_real_accounts_and_emotes_apart():
+    """TikTok emoticons ("[Conmovedor]") come in the Actor's mentions too; they must not be
+    stored as mentions, but in `emotes` (real comments from LOS40, 2026-10-20)."""
+    from umucollect.normalize.tiktok import normalize_comment
+
+    item = {
+        "cid": "c1",
+        "videoWebUrl": "https://www.tiktok.com/@los40spain/video/1",
+        "uid": "u1",
+        "uniqueId": "fan",
+        "text": "Fui el sábado [Conmovedor][Conmovedor] @AITANA @lola indigo @AITANA [Corazón rojo]",
+        "mentions": ["[Conmovedor][", "[Conmovedor]", "@AITANA", "@lola indigo", "@AITANA"],
+        "detailedMentions": [
+            {"userId": "", "nickName": "Conmovedor][", "profileUrl": "https://www.tiktok.com/@"},
+            {"userId": "", "nickName": "Conmovedor]", "profileUrl": "https://www.tiktok.com/@"},
+            {"userId": "14211846", "nickName": "AITANA"},
+            {"userId": "6775778572906939397", "nickName": "lola indigo"},
+            {"userId": "14211846", "nickName": "AITANA"},
+        ],
+    }
+
+    [comment] = normalize_comment(item)
+
+    assert comment["mentions"] == ["AITANA", "lola indigo"]  # real ones, once each, no "@"
+    assert comment["emotes"] == ["Conmovedor", "Conmovedor", "Corazón rojo"]  # with repeats
+    assert comment["text_raw"] == item["text"]  # the text is never changed
+    assert comment["extra"]["detailedMentions"] == item["detailedMentions"]  # ids kept
+
+
+def test_tiktok_mentions_without_detailed_mentions_and_in_videos():
+    from umucollect.normalize.tiktok import tiktok_mentions
+
+    # Older raw data: only the strings; "[...]" are emoticons, not accounts.
+    assert tiktok_mentions({"mentions": ["[Inocente][", "@pedri29", "[Inocente]"]}) == ["pedri29"]
+    # Videos give the username (`name`), better than the display name.
+    video = {
+        "detailedMentions": [
+            {"id": "6816418982096012294", "name": "garaduran", "nickName": "Gara Durán"}
+        ]
+    }
+    assert tiktok_mentions(video) == ["garaduran"]
+    assert tiktok_mentions({}) == []
+
+
+def test_clean_mentions():
+    from umucollect.normalize.common import clean_mentions
+
+    assert clean_mentions(["@aitana", "martingarrix", "aitana", " @x ", "[Conmovedor]", ""]) == [
+        "aitana",
+        "martingarrix",
+        "x",
+    ]
+    assert clean_mentions(None) is None  # not given by the platform: unknown, not empty
+    assert clean_mentions([]) == []
+
+
+def test_comment_mentions_from_the_text_on_instagram_and_youtube():
+    from umucollect.normalize.instagram import normalize_comment_scraper_item
+    from umucollect.normalize.youtube import _comment
+
+    [instagram] = normalize_comment_scraper_item(
+        {
+            "id": "c1",
+            "postUrl": "https://www.instagram.com/p/AB/",
+            "text": "@lolaindigo es mi reina y @pabloalboran mi rey, mail a@b.com @lolaindigo",
+        }
+    )
+    assert instagram["mentions"] == ["lolaindigo", "pabloalboran"]
+
+    youtube = _comment(
+        {"id": "r1", "snippet": {"textOriginal": "@fan_1 totalmente de acuerdo"}},
+        video_id="v1",
+        parent_id="t1",
+        replies=None,
+    )
+    assert youtube["mentions"] == ["fan_1"]

@@ -1,10 +1,14 @@
-# BBK Live pilot: official account on Instagram, X, TikTok, Facebook and YouTube, in a single
-# project and a single database.
+# BBK Live: official account on Instagram, X, TikTok, Facebook and YouTube, in a single project
+# and a single database, collected by cron twice a day:
 #
-# Run everything:  umucollect run projects/bbklive.yaml
-# Comment sources take the URLs or ids of the posts collected earlier in the same run
-# (`inputs_from`), so the order of the sources matters.
-# Posts per platform: resultsLimit / maxItems / resultsPerPage / max_videos (currently 3).
+#   umucollect cron install projects/bbklive.yaml   # writes the crontab lines from `schedules:`
+#
+# Run by hand:  umucollect run projects/bbklive.yaml
+#
+# Each account is written once in `accounts:` and expanded into the usual sources (profile, posts
+# and comments per platform). See the generated sources with:
+#
+#   umucollect validate projects/bbklive.yaml --show-sources
 
 project:
   id: bbklive
@@ -65,156 +69,47 @@ credentials:
     type: api_key
     env: YOUTUBE_API_KEY
 
-sources:
-  # --- Instagram ------------------------------------------------------------------------
-  - id: bbk_instagram_profile
-    platform: instagram
-    backend: apify
-    link: "https://www.instagram.com/bilbaobbklive/"
-    credential: apify_main
-    options:
-      actor_id: "apify/instagram-scraper"
-      input:
-        directUrls: ["https://www.instagram.com/bilbaobbklive/"]
-        resultsType: details
-        resultsLimit: 1
-      timeout_seconds: 300
+# When it is collected (server time); `umucollect cron install` turns it into crontab lines.
+schedules:
+  twice_daily: "0 8,20 * * *"
+schedule: twice_daily
 
-  - id: bbk_instagram_posts
-    platform: instagram
-    backend: apify
-    link: "https://www.instagram.com/bilbaobbklive/"
-    credential: apify_main
-    options:
-      actor_id: "apify/instagram-scraper"
-      input:
-        directUrls: ["https://www.instagram.com/bilbaobbklive/"]
-        resultsType: posts
-        resultsLimit: 3
-      timeout_seconds: 300
+account_defaults:
+  posts: 5                 # at most 5 posts per platform on every run
+  comments_per_post: 50    # comments per post; Apify also caps the total (`max_results`)
+  since_days: 7            # only posts of the last 7 days: the new ones, and the recent ones
+                           # again (updated metrics and new comments)
+  # replies: true          # replies to comments (default true)
+  # schedule_by_platform: {youtube: twice_daily}   # another schedule for some platforms
+  # The Actor and its input come from src/umucollect/config/accounts.py; they can be changed
+  # here per <platform>_<kind>, e.g.:
+  # sources:
+  #   instagram_posts: {actor_id: "another/instagram-actor"}
+  #   tiktok_videos: {input: {shouldDownloadVideos: false}}
+  #   instagram_comments: {max_results: 100, max_charge_usd: 0.5}
 
-  - id: bbk_instagram_comments
-    platform: instagram
-    backend: apify
-    link: "https://www.instagram.com/bilbaobbklive/"
-    credential: apify_main
-    options:
-      actor_id: "apify/instagram-comment-scraper"
-      input:
-        resultsLimit: 50
-        includeNestedComments: true
-      inputs_from:
-        source: bbk_instagram_posts
-        field: url
-        input_key: directUrls
-      timeout_seconds: 300
+accounts:
+  - id: bbk                # source ids: bbk_<platform>_<kind>, e.g. bbk_instagram_posts
+    category: event        # free label, kept in every record (collection.category)
+    platforms:             # handle or full URL; leave out platforms where the account is not
+      instagram: bilbaobbklive
+      x: bilbaobbklive
+      tiktok: bilbaobbklive
+      facebook: bilbaobbkliveoficial
+      youtube: https://www.youtube.com/user/BilbaoBBKLiveOficial
 
-  # --- X --------------------------------------------------------------------------------
-  - id: bbk_x_tweets
-    platform: apify
-    backend: actor
-    link: "https://x.com/bilbaobbklive"
-    credential: apify_main
-    options:
-      actor_id: "apidojo/tweet-scraper"
-      input:
-        searchTerms: ["from:bilbaobbklive -filter:retweets"]
-        maxItems: 3
-        sort: "Latest"
-      timeout_seconds: 300
+# Hand-written sources can be used too (alone or with `accounts:`), e.g. a YouTube keyword search:
+# sources:
+#   - id: bbk_youtube_search
+#     platform: youtube
+#     backend: api
+#     credential: yt_main
+#     options: {query: "bbk live 2026", max_results: 10}
 
-  - id: bbk_x_replies
-    platform: apify
-    backend: actor
-    link: "https://x.com/bilbaobbklive"
-    credential: apify_main
-    options:
-      actor_id: "apidojo/tweet-scraper"
-      input:
-        maxItems: 50
-        sort: "Latest"
-      inputs_from:
-        source: bbk_x_tweets
-        field: id
-        input_key: conversationIds
-      timeout_seconds: 300
-
-  # --- TikTok (profile, videos and comments in a single call) -----------------------------
-  - id: bbk_tiktok_videos
-    platform: apify
-    backend: actor
-    link: "https://www.tiktok.com/@bilbaobbklive"
-    credential: apify_main
-    options:
-      actor_id: "clockworks/tiktok-scraper"
-      input:
-        profiles: ["bilbaobbklive"]
-        resultsPerPage: 3
-        profileScrapeSections: ["videos"]
-        profileSorting: "latest"
-        excludePinnedPosts: false
-        scrapeAdditionalAuthorMeta: true
-        commentsPerPost: 50
-        maxRepliesPerComment: 20
-        shouldDownloadVideos: true
-        shouldDownloadCovers: true
-        shouldDownloadSlideshowImages: true
-        shouldDownloadAvatars: true
-        downloadSubtitlesOptions: "DOWNLOAD_SUBTITLES"
-      timeout_seconds: 300
-
-  # --- Facebook -------------------------------------------------------------------------
-  - id: bbk_facebook_page
-    platform: apify
-    backend: actor
-    link: "https://www.facebook.com/bilbaobbkliveoficial/"
-    credential: apify_main
-    options:
-      actor_id: "apify/facebook-pages-scraper"
-      input:
-        startUrls:
-          - url: "https://www.facebook.com/bilbaobbkliveoficial/"
-      timeout_seconds: 300
-
-  - id: bbk_facebook_posts
-    platform: apify
-    backend: actor
-    link: "https://www.facebook.com/bilbaobbkliveoficial/"
-    credential: apify_main
-    options:
-      actor_id: "apify/facebook-posts-scraper"
-      input:
-        startUrls:
-          - url: "https://www.facebook.com/bilbaobbkliveoficial/"
-        resultsLimit: 3
-      timeout_seconds: 300
-
-  - id: bbk_facebook_comments
-    platform: apify
-    backend: actor
-    link: "https://www.facebook.com/bilbaobbkliveoficial/"
-    credential: apify_main
-    options:
-      actor_id: "apify/facebook-comments-scraper"
-      input:
-        resultsLimit: 50
-        includeNestedComments: true
-        viewOption: "RANKED_UNFILTERED"
-      inputs_from:
-        source: bbk_facebook_posts
-        field: url
-        input_key: startUrls
-        as_object: url
-      timeout_seconds: 300
-
-  # --- YouTube (official API; `media` downloads the full video with yt-dlp) --------------
-  - id: bbk_youtube_channel
-    platform: youtube
-    backend: api
-    connector: channel
-    link: "https://www.youtube.com/user/BilbaoBBKLiveOficial"
-    credential: yt_main
-    options:
-      max_videos: 3
-      max_comments_per_video: 500
-      include_replies: true
+# Posts found by search terms or hashtags, newest first (X, TikTok, Instagram, YouTube), e.g.:
+# queries:
+#   - id: bbk_search
+#     terms: ["bbk live", "bilbao bbk live"]
+#     category: event
+#     posts: 20
+#     since_days: 1

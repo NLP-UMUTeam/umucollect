@@ -171,6 +171,15 @@ def mentions_in(text: str | None) -> list[str]:
     return MENTION_PATTERN.findall(text or "")
 
 
+def clean_mentions(mentions: list[Any] | None) -> list[str] | None:
+    """Mentioned accounts without "@", without repeats (in order) and never TikTok-style
+    emoticons ("[...]"); None stays None (the platform does not give them)."""
+    if mentions is None:
+        return None
+    names = (str(name).strip().lstrip("@").strip() for name in mentions if name)
+    return list(dict.fromkeys(name for name in names if name and not name.startswith("[")))
+
+
 def urls_in(text: str | None) -> list[str]:
     return [url.rstrip(".,)") for url in URL_PATTERN.findall(text or "")]
 
@@ -227,6 +236,8 @@ def post_record(platform: str, **fields: Any) -> dict[str, Any]:
         "is_short": None,
         "hashtags": None,
         "mentions": None,
+        # Platform emoticons written as text, e.g. TikTok's "[Conmovedor]" (kept in text_raw too).
+        "emotes": None,
         "urls": None,
         "tagged_users": None,
         "location": None,
@@ -266,6 +277,13 @@ def comment_record(platform: str, **fields: Any) -> dict[str, Any]:
         "liked_by_creator": None,
         "is_pinned": None,
         "mentions": None,
+        "emotes": None,
+        # Thread (normalize/thread.py, filled in pipeline/normalize.py).
+        "root_comment_id": None,
+        "parent_missing": None,
+        "reply_to_handle": None,
+        "is_creator": None,
+        "context_id": None,
         "media_refs": [],
         "extra": {},
         "raw": None,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
     post_record,
     to_bool,
@@ -16,6 +18,39 @@ from umucollect.normalize.common import (
 )
 
 PLATFORM = "tiktok"
+
+# TikTok's own emoticons arrive in the text as "[Name]" (in the commenter's language, e.g.
+# "[Conmovedor]", "[Ojos de corazón]", "[Roze hart]"). The Actor also lists them as mentions.
+EMOTE_PATTERN = re.compile(r"\[([^\[\]\n]{1,40})\]")
+
+
+def tiktok_mentions(item: dict[str, Any]) -> list[str]:
+    """Accounts really mentioned, without "@" and without repeats, in order.
+
+    From the Actor's structured `detailedMentions`: real mentions have the id of the account
+    (`id` in videos, `userId` in comments) and TikTok emoticons have it empty. Videos also give
+    the username (`name`); comments only the display name (`nickName`). Without
+    `detailedMentions`, the `mentions` strings that start with "@" (never "[...]").
+    """
+    detailed = item.get("detailedMentions")
+    if detailed is not None:
+        names = [
+            mention.get("name") or mention.get("nickName")
+            for mention in detailed
+            if mention.get("id") or mention.get("userId")
+        ]
+    else:
+        names = [
+            mention[1:]
+            for mention in item.get("mentions") or []
+            if isinstance(mention, str) and mention.startswith("@")
+        ]
+    return clean_mentions(names) or []
+
+
+def tiktok_emotes(text: str | None) -> list[str]:
+    """TikTok emoticons in the text, in order and with repeats (repeating one adds emphasis)."""
+    return EMOTE_PATTERN.findall(text or "")
 
 
 def normalize_author(author: dict[str, Any]) -> dict[str, Any]:
@@ -57,7 +92,8 @@ def normalize_video(item: dict[str, Any]) -> list[dict[str, Any]]:
     author = p.get("authorMeta") or {}
     video_meta = p.get("videoMeta") or {}
     location = p.get("locationMeta") or None
-    mentions = [mention.lstrip("@") for mention in p.get("mentions") or []]
+    p.use("mentions")  # replaced by tiktok_mentions(); detailedMentions stays in extra (ids)
+    mentions = tiktok_mentions(item)
     p.use("isAd", "isSponsored", "isSlideshow", "createTime")
 
     post = post_record(
@@ -73,6 +109,7 @@ def normalize_video(item: dict[str, Any]) -> list[dict[str, Any]]:
         is_pinned=to_bool(p.get("isPinned")),
         hashtags=[tag.get("name") for tag in p.get("hashtags") or []],
         mentions=mentions,
+        emotes=tiktok_emotes(p.get("text")),
         location=location,
         music=p.get("musicMeta"),
         is_paid=_is_paid(item),
@@ -105,6 +142,7 @@ def normalize_comment(item: dict[str, Any]) -> list[dict[str, Any]]:
     p = Picker(item)
     video_url = p.get("videoWebUrl") or ""
     p.use("avatarThumbnail", "createTime", "createTimeISO")  # avatar: third party, raw only
+    p.use("mentions")  # replaced by tiktok_mentions(); detailedMentions stays in extra (ids)
 
     comment = comment_record(
         PLATFORM,
@@ -120,7 +158,8 @@ def normalize_comment(item: dict[str, Any]) -> list[dict[str, Any]]:
         replies_count=to_count(p.get("replyCommentTotal")),
         liked_by_creator=to_bool(p.get("likedByAuthor")),
         is_pinned=to_bool(p.get("pinnedByAuthor")),
-        mentions=p.get("mentions"),
+        mentions=tiktok_mentions(item),
+        emotes=tiktok_emotes(item.get("text")),
         raw=item,
     )
     comment["extra"] = p.extra()

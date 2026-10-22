@@ -56,9 +56,22 @@ def version():
 
 
 @app.command()
-def validate(config: str):
+def validate(
+    config: str,
+    show_sources: bool = typer.Option(
+        False, "--show-sources", help="Print the sources, including those generated from accounts."
+    ),
+):
     """Validate a project YAML configuration."""
     project_config = load_config_with_env(config)
+
+    if show_sources:
+        import yaml
+
+        sources = [
+            source.model_dump(exclude_defaults=True) for source in project_config.sources
+        ]
+        typer.echo(yaml.safe_dump(sources, sort_keys=False, allow_unicode=True))
 
     print(
         Panel.fit(
@@ -71,17 +84,64 @@ def validate(config: str):
     )
 
 
+cron_app = typer.Typer(help="Schedule a project with cron, from `schedules:` in its YAML.")
+app.add_typer(cron_app, name="cron")
+
+
+@cron_app.command("show")
+def cron_show(config: str):
+    """Print the crontab lines the project would install (nothing is changed)."""
+    from umucollect.scheduler.cron import project_block
+
+    block = project_block(load_config_with_env(config), config)
+    typer.echo("\n".join(block) if block else "No schedules in the YAML: nothing to install.")
+
+
+@cron_app.command("install")
+def cron_install(config: str):
+    """Install or update the project's lines in the user's crontab (the rest is kept)."""
+    from umucollect.scheduler.cron import install
+
+    project_config = load_config_with_env(config)
+    block = install(project_config, config)
+    if not block:
+        typer.echo("No schedules in the YAML: the project has no lines in the crontab.")
+        return
+    typer.echo(f"Crontab updated for {project_config.project.id}:")
+    typer.echo("\n".join(block))
+
+
+@cron_app.command("remove")
+def cron_remove(config: str):
+    """Remove the project's lines from the user's crontab."""
+    from umucollect.scheduler.cron import remove
+
+    project_config = load_config_with_env(config)
+    removed = remove(project_config)
+    typer.echo(
+        f"Removed {project_config.project.id} from the crontab."
+        if removed
+        else f"{project_config.project.id} had no lines in the crontab."
+    )
+
+
 @app.command()
-def run(config: str):
+def run(
+    config: str,
+    schedule: str | None = typer.Option(
+        None, "--schedule", help="Collect only the sources of this schedule (schedules: in the YAML)."
+    ),
+):
     """Run all the steps of a project (pipeline.steps in the YAML)."""
     from umucollect.pipeline.run import StepFailed, run_pipeline
 
     project_config = load_config_with_env(config)
     steps = " -> ".join(project_config.pipeline.steps)
-    typer.echo(f"Running project {project_config.project.id}: {steps}")
+    which = f" (schedule {schedule})" if schedule else ""
+    typer.echo(f"Running project {project_config.project.id}{which}: {steps}")
 
     try:
-        problems = run_pipeline(project_config, echo=typer.echo)
+        problems = run_pipeline(project_config, echo=typer.echo, schedule=schedule)
     except StepFailed as error:
         typer.echo(f"STOPPED: {error}", err=True)
         raise typer.Exit(code=1)

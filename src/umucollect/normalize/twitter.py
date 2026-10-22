@@ -7,6 +7,7 @@ from typing import Any
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
     post_record,
     to_bool,
@@ -80,7 +81,9 @@ def normalize_tweet(item: dict[str, Any]) -> list[dict[str, Any]]:
     in_reply_to = p.get("inReplyToId")
 
     hashtags = [tag.get("text") for tag in entities.get("hashtags") or []]
-    mentions = [user.get("screen_name") for user in entities.get("user_mentions") or []]
+    mentions = clean_mentions(
+        [user.get("screen_name") for user in entities.get("user_mentions") or []]
+    )
     urls = [url.get("expanded_url") for url in entities.get("urls") or []]
 
     metrics_likes = to_count(p.get("likeCount"))
@@ -109,6 +112,7 @@ def normalize_tweet(item: dict[str, Any]) -> list[dict[str, Any]]:
             likes=metrics_likes,
             replies_count=metrics_replies,
             mentions=mentions,
+            reply_to_handle=p.get("inReplyToUsername"),  # who it answers (also at depth 0)
             raw=item,
         )
         comment["extra"] = p.extra()

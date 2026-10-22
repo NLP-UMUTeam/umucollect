@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from umucollect.config.schema import SourceConfig
-from umucollect.connectors.apify.client import ApifyApiError, ApifyClient
+from umucollect.connectors.apify.client import ApifyApiError, ApifyClient, run_limits
 from umucollect.credentials import CredentialResolver
 
 LINKED_DATASET_SUFFIX = "DatasetUrl"
@@ -74,6 +74,7 @@ def run_apify_actor_source(
         actor_input=actor_input,
         timeout_seconds=timeout_seconds,
         memory_mbytes=memory_mbytes,
+        **run_limits(source.options),
     )
     items = result.items
 

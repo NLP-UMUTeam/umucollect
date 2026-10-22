@@ -100,6 +100,12 @@ MINIMAL_FIELDS: dict[str, frozenset[str]] = {
             "text_raw",
             "likes",
             "replies_count",
+            # Thread: needed to read a text with what it answers.
+            "root_comment_id",
+            "parent_missing",
+            "reply_to_handle",
+            "is_creator",
+            "context_id",
         }
     ),
 }

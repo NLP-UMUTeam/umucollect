@@ -2,9 +2,7 @@ from umucollect.connectors.apify.instagram import determine_instagram_result_typ
 
 
 def test_instagram_profile_link_uses_details():
-    runs = determine_instagram_result_types(
-        "https://www.instagram.com/universidaddemurcia/"
-    )
+    runs = determine_instagram_result_types("https://www.instagram.com/universidaddemurcia/")
 
     assert runs == [
         {
@@ -15,9 +13,7 @@ def test_instagram_profile_link_uses_details():
 
 
 def test_instagram_post_link_uses_posts_and_comments():
-    runs = determine_instagram_result_types(
-        "https://www.instagram.com/p/ABC123/"
-    )
+    runs = determine_instagram_result_types("https://www.instagram.com/p/ABC123/")
 
     assert runs == [
         {
@@ -32,9 +28,7 @@ def test_instagram_post_link_uses_posts_and_comments():
 
 
 def test_instagram_reel_link_uses_posts_and_comments():
-    runs = determine_instagram_result_types(
-        "https://www.instagram.com/reel/ABC123/"
-    )
+    runs = determine_instagram_result_types("https://www.instagram.com/reel/ABC123/")
 
     assert runs == [
         {

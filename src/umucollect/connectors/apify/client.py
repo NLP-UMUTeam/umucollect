@@ -45,6 +45,16 @@ class ActorRunResult:
     run: dict[str, Any] = field(default_factory=dict)
 
 
+def run_limits(options: dict[str, Any]) -> dict[str, Any]:
+    """Apify run limits from the source options in the YAML (`max_results`, `max_charge_usd`)."""
+    limits: dict[str, Any] = {}
+    if options.get("max_results") is not None:
+        limits["max_items"] = int(options["max_results"])
+    if options.get("max_charge_usd") is not None:
+        limits["max_charge_usd"] = float(options["max_charge_usd"])
+    return limits
+
+
 class ApifyClient:
     """Minimal Apify API client.
 
@@ -55,8 +65,8 @@ class ApifyClient:
 
     # Apify fills in the cost of a run a few seconds after it finishes: re-read it this many
     # times, waiting this long between reads, until the cost appears.
-    COST_RETRIES = 4
-    COST_RETRY_SECONDS = 3
+    COST_RETRIES = 10
+    COST_RETRY_SECONDS = 5
 
     def __init__(
         self,
@@ -86,17 +96,27 @@ class ApifyClient:
         *,
         timeout_seconds: int = 300,
         memory_mbytes: int | None = None,
+        max_items: int | None = None,
+        max_charge_usd: float | None = None,
         poll_seconds: int = 60,
     ) -> ActorRunResult:
         """Start an Actor, wait until it finishes and return its dataset items and run metadata.
 
         If the run does not finish within `timeout_seconds`, it is aborted in Apify (so it stops
         consuming credits) and ApifyApiError is raised.
+
+        `max_items` and `max_charge_usd` are limits enforced by Apify itself (run options
+        `maxItems` and `maxTotalChargeUsd`): the Actor stops and nothing beyond them is charged,
+        whatever its input says (e.g. replies to comments, which some Actors do not limit).
         """
         actor_api_id = actor_id.replace("/", "~")
         params: dict[str, Any] = {}
         if memory_mbytes is not None:
             params["memory"] = memory_mbytes
+        if max_items is not None:
+            params["maxItems"] = max_items
+        if max_charge_usd is not None:
+            params["maxTotalChargeUsd"] = max_charge_usd
 
         run = self._request(
             "POST",
@@ -149,9 +169,15 @@ class ApifyClient:
         return ActorRunResult(items=items, run=self._final_cost(run))
 
     def _final_cost(self, run: dict[str, Any]) -> dict[str, Any]:
-        """Re-read a finished run until Apify has filled in its cost (`usageTotalUsd`)."""
+        """Re-read a finished run until Apify has filled in its cost (`usageTotalUsd`).
+
+        Apify computes the cost a few seconds (sometimes tens of seconds) after the run ends. A
+        run with charged events but cost 0 is not final yet; a run with no charged events after a
+        couple of reads (e.g. nothing to charge) is not waited for any longer.
+        """
         for attempt in range(self.COST_RETRIES):
-            if run.get("usageTotalUsd"):
+            charged = any((run.get("chargedEventCounts") or {}).values())
+            if run.get("usageTotalUsd") or (attempt >= 2 and not charged):
                 break
             if attempt:
                 self.sleep(self.COST_RETRY_SECONDS)

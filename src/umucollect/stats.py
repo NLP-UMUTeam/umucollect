@@ -210,7 +210,9 @@ def summary_rows(
                 source_platform[source_id] = source_platform[origin]
         for source_id, info in costs.items():
             key = source_id if by == "source" else source_platform.get(source_id)
-            if key is None or key not in rows:
+            # A source with no records still has runs and cost (e.g. an Actor start that found
+            # nothing): by source it gets its own row; by platform, only known platforms.
+            if key is None or not info["runs"] or (by == "platform" and key not in rows):
                 continue
             entry = rows[key]
             entry["runs"] = max(entry.get("runs", 0), info["runs"])

@@ -7,9 +7,11 @@ from typing import Any
 from umucollect.normalize.common import (
     Picker,
     account_record,
+    clean_mentions,
     comment_record,
     hashtags_in,
     iso_duration_seconds,
+    mentions_in,
     post_record,
     to_count,
     to_utc,
@@ -79,6 +81,7 @@ def normalize_video(
         if live in {"live", "upcoming"} or p.get("liveStreamingDetails")
         else "video",
         hashtags=snippet.get("tags") if snippet.get("tags") is not None else hashtags_in(text),
+        mentions=clean_mentions(mentions_in(text)),
         location=recording,
         duration_s=iso_duration_seconds(details.get("duration")),
         comments_disabled=comments_disabled,
@@ -118,6 +121,8 @@ def _comment(
         text_raw=snippet.get("textOriginal"),
         likes=to_count(snippet.get("likeCount")),
         replies_count=replies,
+        # Replies start with "@handle" of the person they answer.
+        mentions=clean_mentions(mentions_in(snippet.get("textOriginal"))),
         raw=snippet_owner,
     )
     comment["extra"] = p.extra()
@@ -173,7 +178,16 @@ def normalize_channel_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def normalize_search_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Keyword search results (search.list): only the snippet is available."""
+    """Keyword search results (search.list). With `details`, the videos found (videos.list:
+    statistics) and their comments, as in a channel; otherwise only the snippet."""
+    if payload.get("video_pages"):
+        records = normalize_channel_payload(payload)
+        for record in records:
+            if record["record_type"] == "post" and record.get("author_handle") is None:
+                snippet = (record.get("raw") or {}).get("snippet") or {}
+                record["author_handle"] = snippet.get("channelTitle")
+        return records
+
     records = []
 
     for entry in payload.get("responses") or []:

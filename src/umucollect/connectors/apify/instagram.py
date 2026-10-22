@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from umucollect.config.schema import SourceConfig
-from umucollect.connectors.apify.client import ApifyClient
+from umucollect.connectors.apify.client import ApifyClient, run_limits
 from umucollect.credentials import CredentialResolver
 
 INSTAGRAM_SCRAPER_ACTOR_ID = "apify/instagram-scraper"
@@ -71,6 +71,7 @@ def run_instagram_apify_source(
             actor_id=actor_id,
             actor_input=explicit_input,
             timeout_seconds=timeout_seconds,
+            **run_limits(source.options),
         )
 
         return {
@@ -108,6 +109,7 @@ def run_instagram_apify_source(
             actor_id=actor_id,
             actor_input=actor_input,
             timeout_seconds=timeout_seconds,
+            **run_limits(source.options),
         )
 
         runs.append(

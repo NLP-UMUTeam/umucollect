@@ -218,3 +218,53 @@ def test_export_as_a_pipeline_step(project, tmp_path):
     assert (tmp_path / "exports" / "daily_posts_R7.csv").exists()
     manifest = json.loads((tmp_path / "manifests" / "R7.json").read_text())
     assert manifest["steps"][0]["details"]["daily_posts"]["rows"] == 2
+
+
+def test_comments_with_their_context(project, tmp_path):
+    """parent.*, post.* and context.* give what each comment answers, without another query."""
+    store = SQLiteStore(tmp_path / "db.sqlite")
+    store.upsert(
+        record(
+            "comment",
+            "c2",
+            post_id="p1",
+            parent_comment_id="c1",
+            text_raw="Yo tmb 😍😍😍",
+            context_id="instagram:comment:c1",
+        )
+    )
+    store.upsert(record("comment", "c1", post_id="p1", author_handle="fan", text_raw="que ganas"))
+
+    result = run_export(
+        project,
+        ExportConfig(
+            id="ctx",
+            format="jsonl",
+            dataset="comments",
+            fields=[
+                "comment_id",
+                "context_id",
+                "context.text_raw",
+                "parent.author_handle",
+                "post.text_raw",
+            ],
+        ),
+        run_id="R",
+    )
+    rows = {row["comment_id"]: row for row in read_jsonl(result.path)}
+    assert rows["c2"] == {
+        "comment_id": "c2",
+        "context_id": "instagram:comment:c1",
+        "context.text_raw": "que ganas",  # its parent
+        "parent.author_handle": "fan",
+        "post.text_raw": "hola",
+    }
+    assert rows["c1"]["context.text_raw"] == "hola"  # top-level: the post
+    assert rows["c1"]["parent.author_handle"] is None
+
+    with pytest.raises(ExportError, match="only apply to comments"):
+        run_export(
+            project,
+            ExportConfig(id="x", format="jsonl", dataset="posts", fields=["context.text_raw"]),
+            run_id="R",
+        )
