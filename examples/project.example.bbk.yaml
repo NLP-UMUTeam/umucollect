@@ -75,7 +75,7 @@ schedules:
 schedule: twice_daily
 
 account_defaults:
-  posts: 5                 # at most 5 posts per platform on every run
+  posts: 20                # at most 20 posts per platform on every run (inside the window)
   comments_per_post: 50    # comments per post; Apify also caps the total (`max_results`)
   since_days: 7            # only posts of the last 7 days: the new ones, and the recent ones
                            # again (updated metrics and new comments)

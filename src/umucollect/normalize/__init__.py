@@ -31,6 +31,14 @@ LINKED_DATASET_NORMALIZERS: dict[
 }
 
 
+# Per Actor, which items of a raw payload belong to what was asked for (the others are dropped
+# before normalizing, e.g. ads among the replies of X conversations).
+PAYLOAD_ITEM_FILTERS: dict[str, Callable[[dict[str, Any], list[dict[str, Any]]], list]] = {
+    "apidojo/tweet-scraper": twitter.requested_items,
+    "61RPP7dywgiy0JPD0": twitter.requested_items,
+}
+
+
 class UnsupportedPayload(ValueError):
     """Raised when no normalizer knows the Actor or connector of a raw payload."""
 
@@ -61,6 +69,9 @@ def normalize_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
             continue
 
         known = True
+        item_filter = PAYLOAD_ITEM_FILTERS.get(actor_id or "")
+        if item_filter is not None:
+            items = item_filter(payload, items)
         for item in items:
             records.extend(normalizer(item))
 

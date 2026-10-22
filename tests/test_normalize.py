@@ -494,3 +494,78 @@ def test_comment_mentions_from_the_text_on_instagram_and_youtube():
         replies=None,
     )
     assert youtube["mentions"] == ["fan_1"]
+
+
+def x_replies_payload():
+    """Raw of an X replies source: replies to the requested conversation, a reply to a reply,
+    and a promoted tweet (an ad from another account, not a reply), as in LOS40 (2026-10-21)."""
+
+    def tweet(tweet_id, user, text, **fields):
+        return {
+            "type": "tweet",
+            "id": tweet_id,
+            "url": f"https://x.com/{user}/status/{tweet_id}",
+            "text": text,
+            "createdAt": "Tue Oct 21 18:00:00 +0000 2026",
+            "author": {"id": f"id_{user}", "userName": user, "name": user, "followers": 10},
+            "likeCount": 1,
+            "replyCount": 0,
+            **fields,
+        }
+
+    return {
+        "actor_id": "apidojo/tweet-scraper",
+        "input": {"conversationIds": ["100"], "maxItems": 50, "sort": "Latest"},
+        "items": [
+            tweet(
+                "101",
+                "fan1",
+                "¡Qué ganas!",
+                isReply=True,
+                conversationId="100",
+                inReplyToId="100",
+                inReplyToUsername="Los40",
+            ),
+            tweet(
+                "102",
+                "fan2",
+                "@fan1 yo también",
+                isReply=True,
+                conversationId="100",
+                inReplyToId="101",
+                inReplyToUsername="fan1",
+            ),
+            tweet("900", "XBusiness", "Launch ads in minutes", isReply=False, conversationId="900"),
+        ],
+    }
+
+
+def test_x_replies_drop_promoted_tweets():
+    from umucollect.media import extract_media_refs
+    from umucollect.normalize.thread import set_thread
+
+    payload = x_replies_payload()
+    payload["items"][2]["extendedEntities"] = {
+        "media": [{"type": "photo", "media_url_https": "https://pbs.twimg.com/media/ad.jpg"}]
+    }
+    records = normalize_payload(payload)
+
+    # The ad gives no post, no account and no comment; the two replies stay.
+    assert [r["record_type"] for r in records] == ["comment", "comment"]
+    assert not any("XBusiness" in str(r.get("author_handle")) for r in records)
+    assert not any("ad.jpg" in ref.source_url for ref in extract_media_refs(payload))
+
+    comments = {r["comment_id"]: r for r in records}
+    set_thread(list(comments.values()), [])
+    assert comments["101"]["depth"] == 0 and comments["101"]["reply_to_handle"] == "Los40"
+    assert comments["102"]["parent_comment_id"] == "101"
+    assert comments["102"]["depth"] == 1
+    assert comments["102"]["root_comment_id"] == "101"
+    assert comments["102"]["reply_to_handle"] == "fan1"
+
+
+def test_x_sources_without_conversations_are_not_filtered():
+    payload = x_replies_payload()
+    del payload["input"]  # e.g. the posts of the account (searchTerms "from:Los40")
+    kinds = sorted(r["record_type"] for r in normalize_payload(payload))
+    assert kinds.count("post") == 1  # the original tweet is a post there

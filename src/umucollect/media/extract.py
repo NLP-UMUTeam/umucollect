@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from umucollect.normalize import PAYLOAD_ITEM_FILTERS
+
 
 @dataclass(frozen=True)
 class MediaRef:
@@ -397,6 +399,11 @@ def extract_media_refs(raw_payload: dict[str, Any]) -> list[MediaRef]:
         extractor = ITEM_EXTRACTORS.get(actor_id or "")
         if extractor is None:
             continue
+
+        # Only what was asked for (e.g. no media of ads among the replies of X conversations).
+        item_filter = PAYLOAD_ITEM_FILTERS.get(actor_id or "")
+        if item_filter is not None:
+            items = item_filter(raw_payload, items)
 
         for item in items:
             for ref in extractor(item):
