@@ -80,6 +80,7 @@ account_defaults:
   since_days: 7            # only posts of the last 7 days: the new ones, and the recent ones
                            # again (updated metrics and new comments)
   # replies: true          # replies to comments (default true)
+  # disabled_platforms: [instagram]   # turn platforms off (handles kept), e.g. to save Apify credit
   # schedule_by_platform: {youtube: twice_daily}   # another schedule for some platforms
   # The Actor and its input come from src/umucollect/config/accounts.py; they can be changed
   # here per <platform>_<kind>, e.g.:
