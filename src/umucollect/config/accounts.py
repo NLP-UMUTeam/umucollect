@@ -407,7 +407,7 @@ def expand_accounts(accounts: list[Any], defaults: Any, credentials: list[Any]) 
 
         for platform in PLATFORMS:
             handle = account.platforms.get(platform)
-            if not handle:
+            if not handle or platform in defaults.disabled_platforms:
                 continue
 
             provider = "youtube" if platform == "youtube" else "apify"

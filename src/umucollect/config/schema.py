@@ -144,6 +144,9 @@ class AccountDefaults(BaseModel):
     credentials: dict[Literal["apify", "youtube"], str] = Field(default_factory=dict)
     # Another schedule (of `schedules:`) for the sources of some platforms, e.g. {youtube: noon}.
     schedule_by_platform: dict[ACCOUNT_PLATFORMS, str] = Field(default_factory=dict)
+    # Platforms not collected for any account (their handles stay in `accounts:`), e.g. to save
+    # Apify credit: [instagram]. Removing it from the list turns them on again.
+    disabled_platforms: list[ACCOUNT_PLATFORMS] = Field(default_factory=list)
     # Changes to the generated sources, by `<platform>_<kind>` (e.g. instagram_posts): another
     # `actor_id`, `timeout_seconds`, or `input` keys merged into the Actor input. Without them,
     # the defaults of config/accounts.py (the BBK Live pilot sources) are used.

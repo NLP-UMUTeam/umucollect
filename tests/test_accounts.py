@@ -359,3 +359,17 @@ def test_chained_input_keeps_only_recent_items():
     )
     effective = resolve_chained_source(source, {"posts": origin})
     assert effective.options["input"]["directUrls"] == ["new"]
+
+
+def test_disabled_platforms_generate_no_sources():
+    sources = [
+        source.id
+        for source in config(
+            [ALL_PLATFORMS], account_defaults={"disabled_platforms": ["instagram"]}
+        ).sources
+    ]
+    assert not [source for source in sources if "_instagram_" in source]
+    assert "umu_x_posts" in sources and "umu_youtube_channel" in sources
+
+    with pytest.raises(ValueError):
+        config([ALL_PLATFORMS], account_defaults={"disabled_platforms": ["myspace"]})
