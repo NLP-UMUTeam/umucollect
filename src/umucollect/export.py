@@ -32,6 +32,13 @@ from typing import Any
 
 from umucollect.config.schema import ExportConfig, ExportFilters, UMUCollectProjectConfig
 from umucollect.exporters import write_csv, write_jsonl
+from umucollect.interactions import (
+    INTERACTION_FIELDS,
+    USER_FIELDS,
+    interactions,
+    user_key,
+    users,
+)
 from umucollect.stats import parse_since
 from umucollect.store.sqlite import MEDIA_COLUMNS, METRIC_COLUMNS, RECORD_TABLES
 
@@ -102,6 +109,10 @@ def attach_context(connection: sqlite3.Connection, rows: list[dict[str, Any]]) -
 
 def default_fields(dataset: str) -> list[str]:
     """Main columns of a dataset, used for CSV when the export has no `fields`."""
+    if dataset == "interactions":
+        return list(INTERACTION_FIELDS)
+    if dataset == "users":
+        return list(USER_FIELDS)
     if dataset in RECORD_DATASETS:
         record_type = RECORD_DATASETS[dataset]
         columns = [
@@ -145,11 +156,33 @@ def _where(dataset: str, filters: ExportFilters) -> tuple[list[str], list[Any]]:
     return clauses, params
 
 
+def graph_rows(
+    connection: sqlite3.Connection, dataset: str, filters: ExportFilters
+) -> list[dict[str, Any]]:
+    """`interactions` or `users`, from the posts and comments that pass the filters."""
+    if filters.accounts:
+        raise ExportError("filters.accounts does not apply to interactions and users")
+    posts = load_rows(connection, "posts", filters)
+    comments = load_rows(connection, "comments", filters)
+    all_posts = load_rows(connection, "posts", ExportFilters(platforms=filters.platforms))
+    edges = interactions(posts, comments, all_posts=all_posts)
+    if dataset == "interactions":
+        return edges
+    profiles = load_rows(connection, "accounts", ExportFilters(platforms=filters.platforms))
+    project = {
+        (row["platform"], user_key(row.get("handle") or row.get("display_name")))
+        for row in profiles
+    }
+    return users(posts, comments, edges, project_accounts=project)
+
+
 def load_rows(
     connection: sqlite3.Connection, dataset: str, filters: ExportFilters
 ) -> list[dict[str, Any]]:
     """Rows of a dataset that pass the filters, as dicts (whole records for accounts/posts/
-    comments, table rows for media and snapshots)."""
+    comments, table rows for media and snapshots, computed rows for interactions and users)."""
+    if dataset in ("interactions", "users"):
+        return graph_rows(connection, dataset, filters)
     clauses, params = _where(dataset, filters)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 

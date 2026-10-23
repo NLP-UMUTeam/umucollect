@@ -79,9 +79,7 @@ def requested_items(payload: dict[str, Any], items: list[dict[str, Any]]) -> lis
     if not asked:
         return items
     return [
-        item
-        for item in items
-        if item.get("isReply") and str(item.get("conversationId")) in asked
+        item for item in items if item.get("isReply") and str(item.get("conversationId")) in asked
     ]
 
 

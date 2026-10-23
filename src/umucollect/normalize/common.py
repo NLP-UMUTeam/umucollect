@@ -180,6 +180,15 @@ def clean_mentions(mentions: list[Any] | None) -> list[str] | None:
     return list(dict.fromkeys(name for name in names if name and not name.startswith("[")))
 
 
+def co_authors(names: list[Any] | None, author: str | None) -> list[str] | None:
+    """Collaborators of a post without its own author (Facebook lists the page itself)."""
+    cleaned = clean_mentions(names)
+    if cleaned is None:
+        return None
+    own = (author or "").lstrip("@").lower()
+    return [name for name in cleaned if name.lower() != own]
+
+
 def urls_in(text: str | None) -> list[str]:
     return [url.rstrip(".,)") for url in URL_PATTERN.findall(text or "")]
 
@@ -240,6 +249,8 @@ def post_record(platform: str, **fields: Any) -> dict[str, Any]:
         "emotes": None,
         "urls": None,
         "tagged_users": None,
+        # Co-authors of the post (Instagram collaborations, Facebook collaborators).
+        "collaborators": None,
         "location": None,
         "music": None,
         "is_paid": None,

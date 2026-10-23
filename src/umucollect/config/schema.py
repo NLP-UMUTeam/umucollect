@@ -253,7 +253,8 @@ class DeduplicationConfig(BaseModel):
     keys: list[str] = Field(default_factory=lambda: ["url"])
 
 
-EXPORT_DATASETS = ("accounts", "posts", "comments", "media", "snapshots")
+# `interactions` and `users` are computed from posts and comments (umucollect/interactions.py).
+EXPORT_DATASETS = ("accounts", "posts", "comments", "media", "snapshots", "interactions", "users")
 EXPORT_DATASET_ALIASES = {"normalized_items": "posts"}
 
 

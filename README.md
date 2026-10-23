@@ -105,7 +105,7 @@ Exports are defined in the `exports:` block of the YAML and written with `umucol
 exports:
   - id: posts_csv
     format: csv                 # csv | jsonl
-    dataset: posts              # accounts | posts | comments | media | snapshots
+    dataset: posts              # accounts | posts | comments | media | snapshots | interactions | users
     fields: [platform, author_handle, created_at, text_raw, metrics.likes, metrics.views]
     filters:
       platforms: [instagram, tiktok]
@@ -241,6 +241,26 @@ The Actors and their inputs are the templates in `src/umucollect/config/accounts
 
 To collect another account, add it to `accounts:` (or copy the example to
 `projects/<name>.yaml` for a new project), then `umucollect validate` and `umucollect run`.
+
+### Interactions between users
+
+Two more export datasets, computed from posts and comments (nothing new is collected), for a graph
+of users (drawing and analysing it is left to other tools such as Gephi or networkx):
+
+- `interactions`: one row per edge `source_user` → `target_user` with its `type`: `comment` (to
+  the author of the post), `reply` (to `reply_to_handle`) or `mention` (to each mention, except
+  who the comment answers), plus `record_id`, `post_id`, `created_at`, `account` and `category`.
+- `users`: one row per user and platform with posts, comments, comments received, replies and
+  mentions given and received, first and last time seen, and whether it is an account of the
+  project.
+
+```bash
+umucollect export projects/<p>.yaml --dataset interactions --format jsonl
+umucollect export projects/<p>.yaml --dataset users --format csv
+```
+
+Users are compared without "@" and in lowercase; Facebook gives no username, so its display name
+is used. Platforms do not say who likes what (only how many), so there are no like edges.
 
 ### Comment threads
 

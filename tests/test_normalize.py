@@ -569,3 +569,33 @@ def test_x_sources_without_conversations_are_not_filtered():
     del payload["input"]  # e.g. the posts of the account (searchTerms "from:Los40")
     kinds = sorted(r["record_type"] for r in normalize_payload(payload))
     assert kinds.count("post") == 1  # the original tweet is a post there
+
+
+def test_collaborators_of_instagram_and_facebook_posts():
+    from umucollect.normalize.facebook import normalize_post as facebook_post
+    from umucollect.normalize.instagram import normalize_post as instagram_post
+
+    [ig] = instagram_post(
+        {
+            "id": "1",
+            "url": "https://www.instagram.com/p/AB/",
+            "ownerUsername": "los40spain",
+            "coauthorProducers": [{"username": "los40usa"}, {"username": "@Teatroeslava"}],
+        }
+    )
+    assert ig["collaborators"] == ["los40usa", "Teatroeslava"]
+    [no_field] = instagram_post({"id": "2", "ownerUsername": "x"})
+    assert no_field["collaborators"] is None  # not given: unknown, not empty
+
+    [fb] = facebook_post(
+        {
+            "postId": "9",
+            "pageName": "carac",
+            "collaborators": [
+                {"url": "https://www.facebook.com/carac", "short_name": "Carac"},  # itself
+                {"url": "https://www.facebook.com/los40", "short_name": "LOS40 España"},
+                {"url": "https://www.facebook.com/profile.php?id=1", "short_name": "Ana"},
+            ],
+        }
+    )
+    assert fb["collaborators"] == ["los40", "Ana"]  # the page name, like author_handle
