@@ -599,3 +599,53 @@ def test_collaborators_of_instagram_and_facebook_posts():
         }
     )
     assert fb["collaborators"] == ["los40", "Ana"]  # the page name, like author_handle
+
+
+def test_normalize_all_sources_includes_raw_folders_not_in_the_yaml(tmp_path):
+    """A disabled platform (or a renamed source) keeps its raw data: --all-sources renormalizes it."""
+    import json as _json
+
+    from umucollect.config.schema import UMUCollectProjectConfig
+    from umucollect.pipeline.normalize import normalize_all
+
+    config = UMUCollectProjectConfig.model_validate(
+        {
+            "project": {"id": "t"},
+            "paths": {"base": str(tmp_path)},
+            "credentials": [{"id": "a", "provider": "apify"}],
+            "account_defaults": {"disabled_platforms": ["instagram"]},
+            "accounts": [{"id": "bbk", "platforms": {"instagram": "bbk", "x": "bbk"}}],
+        }
+    )
+    raw = tmp_path / "raw" / "bbk_instagram_posts" / "20261023T080000Z.json"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(
+        _json.dumps(
+            {
+                "platform": "instagram",
+                "account": "bbk",
+                "collected_at": "2026-10-23T08:00:00+00:00",
+                "runs": [
+                    {
+                        "actor_id": "apify/instagram-scraper",
+                        "items": [
+                            {
+                                "id": "p1",
+                                "url": "https://www.instagram.com/p/AB/",
+                                "ownerUsername": "bbk",
+                                "coauthorProducers": [{"username": "x"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+    assert normalize_all(config, run_id="20261023T080000Z") == {}  # not in the YAML
+    result = normalize_all(config, run_id="20261023T080000Z", all_sources=True)
+    assert result["instagram/20261023T080000Z"]["post"] == 1
+    posts = tmp_path / "normalized/instagram/20261023T080000Z/posts.jsonl"
+    [post] = [_json.loads(line) for line in posts.open()]
+    assert post["collaborators"] == ["x"]
+    assert post["collection"]["account"] == "bbk"

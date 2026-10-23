@@ -212,11 +212,17 @@ def normalize(
         "-r",
         help="Raw run id to normalize. Defaults to the latest run of each source.",
     ),
+    all_sources: bool = typer.Option(
+        False,
+        "--all-sources",
+        help="Also the raw data of sources no longer in the YAML (renamed, or of a platform in "
+        "disabled_platforms).",
+    ),
 ):
     """Normalize raw runs to accounts, posts and comments: normalized/<platform>/<run_id>/."""
     config = load_config_with_env(config_path)
 
-    for name, counts in normalize_all(config, run_id=run).items():
+    for name, counts in normalize_all(config, run_id=run, all_sources=all_sources).items():
         summary = ", ".join(f"{kind}={count}" for kind, count in counts.items())
         typer.echo(f"{name}: {summary}")
 

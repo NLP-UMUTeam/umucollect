@@ -20,7 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from umucollect.config.schema import UMUCollectProjectConfig
+from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.io.json import read_json, write_jsonl
 from umucollect.media import extract_media_refs
 from umucollect.normalize import UnsupportedPayload, normalize_payload
@@ -96,17 +96,48 @@ def _attach_media_refs(records: list[dict[str, Any]], payload: dict[str, Any]) -
             )
 
 
+def raw_only_sources(config: UMUCollectProjectConfig) -> list[SourceConfig]:
+    """Sources that have raw data but are not in the YAML any more (renamed, or of a platform in
+    `disabled_platforms`), rebuilt from their raw files so they can be normalized again."""
+    known = {source.id for source in config.sources}
+    root = Path(config.storage.raw.path.format(base=config.paths.base))
+    sources = []
+    for folder in sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []:
+        if folder.name in known:
+            continue
+        files = sorted(folder.glob("*.json"))
+        if not files:
+            continue
+        payload = read_json(files[-1])
+        sources.append(
+            SourceConfig(
+                id=folder.name,
+                platform=payload.get("platform") or "unknown",
+                backend=payload.get("backend"),
+                account=payload.get("account"),
+                category=payload.get("category"),
+                query=payload.get("query"),
+            )
+        )
+    return sources
+
+
 def normalize_all(
     config: UMUCollectProjectConfig,
     *,
     run_id: str | None = None,
+    all_sources: bool = False,
 ) -> dict[str, Any]:
     """Normalize the latest raw run of every source (or the given run) and write one folder per
-    platform and run. Returns counts per platform/run, plus sources that could not be read."""
+    platform and run. Returns counts per platform/run, plus sources that could not be read.
+
+    With `all_sources`, also the raw data of sources that are no longer in the YAML (renamed, or
+    of a disabled platform), e.g. to normalize everything again after a change of code."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     problems: dict[str, str] = {}
+    sources = [*config.sources, *(raw_only_sources(config) if all_sources else [])]
 
-    for source in config.sources:
+    for source in sources:
         runs = list_raw_runs(config, source)
         if not runs or (run_id is not None and run_id not in runs):
             continue

@@ -70,7 +70,7 @@ unexpected error in any other step stops the run. Each step can also be run on i
 |---|---|
 | `umucollect collect <yaml>` | Calls the Actors/APIs of every source and writes the raw responses. All sources of one call share the same run id. `--source` runs a single source. |
 | `umucollect media <yaml>` | Downloads the media referenced in the latest raw run of each source. |
-| `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments. `--run` picks a run. |
+| `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments. `--run` picks a run; `--all-sources` also normalizes the raw data of sources no longer in the YAML (renamed, or of a disabled platform). |
 | `umucollect index <yaml>` | Loads the normalized records into SQLite. `--platform` and `--run` restrict it. |
 | `umucollect export <yaml>` | Writes the `exports:` of the YAML to CSV or JSON Lines (optional pipeline step `export`). |
 
