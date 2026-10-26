@@ -121,8 +121,16 @@ def _media(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
     )
 
 
+def _this_run(config: UMUCollectProjectConfig, run_id: str) -> str | None:
+    """The run to normalize and index: the one just collected, so that platforms not collected
+    now (turned off with disabled_platforms, failed, or with nothing new) are not processed
+    again every run; when they are collected again, their data has this run id and goes in as
+    usual. Without a `collect` step, the latest run of each source (as before)."""
+    return run_id if "collect" in config.pipeline.steps else None
+
+
 def _normalize(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
-    counts = normalize_all(config)
+    counts = normalize_all(config, run_id=_this_run(config, run_id))
     return StepResult(
         lines=[
             f"{name}: {_summary(values)}" if isinstance(values, dict) else f"{name}: {values}"
@@ -133,7 +141,7 @@ def _normalize(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
 
 
 def _index(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
-    results = index_all(config)
+    results = index_all(config, run_id=_this_run(config, run_id))
     return StepResult(
         lines=[
             f"{name}: {_summary(values) if isinstance(values, dict) else values}"

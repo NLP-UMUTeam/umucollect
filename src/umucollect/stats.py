@@ -76,7 +76,11 @@ def source_costs(config: UMUCollectProjectConfig) -> dict[str, dict[str, Any]]:
     """Per source: number of collection runs, last run, and Apify cost (total and per day)."""
     costs: dict[str, dict[str, Any]] = {}
 
-    for source in config.sources:
+    # Also sources no longer in the YAML (a platform in disabled_platforms, or renamed): their
+    # runs and cost still count.
+    from umucollect.pipeline.normalize import raw_only_sources
+
+    for source in [*config.sources, *raw_only_sources(config)]:
         runs = list_raw_runs(config, source)
         info: dict[str, Any] = {
             "inputs_from": (source.options.get("inputs_from") or {}).get("source"),
