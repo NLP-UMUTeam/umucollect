@@ -7,6 +7,8 @@ Tables:
   fields as columns for easy queries and the whole record in data_json.
 - snapshots: one row per record, run and source, with the values that change over time
   (followers, likes, views...). This is the history across collection runs.
+- web_urls: URLs of the websites of `sites:` and their state: pending, downloaded, failed
+  (retried in later runs), not_html, other_language or excluded (connectors/web/crawler.py).
 - media: one row per downloaded file (or failed/skipped download), linked to its owner
   (account, post or comment) and to its path under {base}/media/.
 
@@ -73,6 +75,23 @@ RECORD_TABLES: dict[str, dict[str, Any]] = {
             "replies_count",
         ],
     },
+    "page": {
+        "table": "pages",
+        "columns": [
+            "platform",
+            "page_id",
+            "url",
+            "site",
+            "section",
+            "depth",
+            "page_type",
+            "title",
+            "created_at",
+            "lang",
+            "http_status",
+            "fetched_at",
+        ],
+    },
 }
 
 METRIC_COLUMNS = {"likes", "comments", "shares", "views"}
@@ -84,6 +103,7 @@ INTEGER_COLUMNS = METRIC_COLUMNS | {
     "total_views",
     "depth",
     "replies_count",
+    "http_status",
 }
 
 MEDIA_COLUMNS = [
@@ -147,7 +167,32 @@ OTHER_SCHEMA = [
     """
     CREATE INDEX IF NOT EXISTS idx_media_media_id ON media(media_id)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS web_urls (
+        url TEXT PRIMARY KEY,
+        site TEXT NOT NULL,
+        section TEXT,
+        found_at TEXT NOT NULL,
+        found_run_id TEXT,
+        found_via TEXT,
+        depth INTEGER,
+        lastmod TEXT,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        downloaded_at TEXT,
+        download_run_id TEXT,
+        http_status INTEGER,
+        error TEXT
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_web_urls_site_status ON web_urls(site, status)
+    """,
 ]
+
+# A failed URL is tried again in later runs, up to this number of attempts.
+WEB_MAX_ATTEMPTS = 3
 
 
 def _utc_now_iso() -> str:
@@ -174,6 +219,8 @@ def _snapshot(record: dict[str, Any]) -> dict[str, Any]:
         return {key: record.get(key) for key in keys}
     if record["record_type"] == "post":
         return record.get("metrics") or {}
+    if record["record_type"] == "page":
+        return {"modified_at": record.get("modified_at")}
     return {"likes": record.get("likes"), "replies_count": record.get("replies_count")}
 
 
@@ -183,7 +230,8 @@ class SQLiteStore:
 
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path)
+        # Websites are collected in parallel threads: wait for a lock instead of failing.
+        connection = sqlite3.connect(self.path, timeout=60)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -342,3 +390,77 @@ class SQLiteStore:
                 (media_id, sha256),
             ).fetchone()
             return None if row is None else row["file_path"]
+
+    # --- Web URLs (crawler of websites, connectors/web/) --------------------------------------
+
+    def web_known_urls(self, site: str) -> set[str]:
+        with self.connect() as connection:
+            return {
+                row["url"]
+                for row in connection.execute("SELECT url FROM web_urls WHERE site = ?", (site,))
+            }
+
+    def web_add_urls(self, site: str, rows: list[dict[str, Any]], run_id: str) -> int:
+        """Register new URLs as pending (already known ones are left as they are). Returns how
+        many were new."""
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            return sum(
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO web_urls
+                        (url, site, section, found_at, found_run_id, found_via, depth, lastmod,
+                         status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                    """,
+                    (
+                        row["url"],
+                        site,
+                        row.get("section"),
+                        now,
+                        run_id,
+                        row.get("found_via"),
+                        row.get("depth"),
+                        row.get("lastmod"),
+                    ),
+                ).rowcount
+                for row in rows
+            )
+
+    def web_pending_urls(self, site: str, limit: int) -> list[dict[str, Any]]:
+        """URLs to download: pending ones and then failed ones with attempts left; the nearest to
+        the start first (depth), then the newest by date (dated ones before undated ones), then
+        in the order they were found."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT url, section, status, attempts, depth, found_via FROM web_urls
+                WHERE site = ? AND (status = 'pending' OR (status = 'failed' AND attempts < ?))
+                ORDER BY status = 'failed', COALESCE(depth, 1), lastmod IS NULL, lastmod DESC,
+                    found_at, rowid
+                LIMIT ?
+                """,
+                (site, WEB_MAX_ATTEMPTS, limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def web_mark_url(
+        self,
+        url: str,
+        status: str,
+        *,
+        run_id: str,
+        http_status: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE web_urls SET status = ?, attempts = attempts + 1, last_attempt_at = ?,
+                    downloaded_at = CASE WHEN ? = 'downloaded' THEN ? ELSE downloaded_at END,
+                    download_run_id = ?, http_status = ?, error = ?
+                WHERE url = ?
+                """,
+                (status, now, status, now, run_id, http_status, error, url),
+            )
