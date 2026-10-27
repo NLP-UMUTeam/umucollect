@@ -34,15 +34,21 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from umucollect.normalize.common import account_record, comment_record, post_record
+from umucollect.normalize.common import (
+    account_record,
+    comment_record,
+    page_record,
+    post_record,
+)
 
-RECORD_TYPES = ("account", "post", "comment")
+RECORD_TYPES = ("account", "post", "comment", "page")
 
 # Every common field of each record type (plus `collection`, added by the pipeline).
 ALL_FIELDS: dict[str, tuple[str, ...]] = {
     "account": (*account_record("x"), "collection"),
     "post": (*post_record("x"), "collection"),
     "comment": (*comment_record("x"), "collection"),
+    "page": (*page_record(), "collection"),
 }
 
 CORE_FIELDS: dict[str, frozenset[str]] = {
@@ -62,6 +68,7 @@ CORE_FIELDS: dict[str, frozenset[str]] = {
             "collection",
         }
     ),
+    "page": frozenset({"id", "record_type", "platform", "page_id", "url", "collection"}),
 }
 
 MINIMAL_FIELDS: dict[str, frozenset[str]] = {
@@ -108,10 +115,25 @@ MINIMAL_FIELDS: dict[str, frozenset[str]] = {
             "context_id",
         }
     ),
+    "page": frozenset(
+        {
+            "site",
+            "section",
+            "page_type",
+            "title",
+            "description",
+            "text_raw",
+            "authors",
+            "created_at",
+            "lang",
+            "image",
+            "media_refs",
+        }
+    ),
 }
 
 # Fields that hold a dict, so dotted paths inside them are accepted.
-DICT_FIELDS = frozenset({"metrics", "extra", "raw", "location", "music", "collection"})
+DICT_FIELDS = frozenset({"metrics", "extra", "raw", "location", "music", "collection", "extracted"})
 
 
 def check_field(record_type: str, path: str) -> None:

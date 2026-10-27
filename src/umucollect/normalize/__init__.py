@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from umucollect.normalize import facebook, instagram, tiktok, twitter, youtube
+from umucollect.normalize import facebook, instagram, tiktok, twitter, web, youtube
 
 ITEM_NORMALIZERS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
     "apify/instagram-scraper": instagram.normalize_scraper_item,
@@ -53,7 +53,11 @@ def _batches(payload: dict[str, Any]):
 
 
 def normalize_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return account, post and comment records of one raw payload (not yet deduplicated)."""
+    """Return account, post and comment records of one raw payload (not yet deduplicated);
+    page records for websites."""
+    if payload.get("connector") == "web/html":
+        return web.normalize_site_payload(payload)
+
     if payload.get("connector") == "youtube/channel":
         return youtube.normalize_channel_payload(payload)
 

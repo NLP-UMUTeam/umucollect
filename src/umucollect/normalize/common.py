@@ -302,3 +302,42 @@ def comment_record(platform: str, **fields: Any) -> dict[str, Any]:
     base.update(fields)
     base["id"] = record_id(platform, "comment", base["comment_id"])
     return base
+
+
+def page_record(**fields: Any) -> dict[str, Any]:
+    """Any web page saved by the crawler (normalize/web.py): the common fields of every page and
+    the parts of its HTML asked for in the YAML (`extracted`). `created_at` is its publication
+    date, when the page gives one."""
+    base = {
+        "record_type": "page",
+        "platform": "web",
+        "page_id": None,
+        "url": None,
+        "final_url": None,
+        "canonical_url": None,
+        "site": None,
+        "site_name": None,
+        "section": None,
+        "depth": None,
+        "found_via": None,
+        "http_status": None,
+        "fetched_at": None,
+        "page_type": None,
+        "types": None,
+        "title": None,
+        "description": None,
+        "text_raw": None,
+        "authors": None,
+        "created_at": None,
+        "modified_at": None,
+        "lang": None,
+        "keywords": None,
+        "image": None,
+        "extracted": {},
+        "media_refs": [],
+        "extra": {},
+        "raw": None,
+    }
+    base.update(fields)
+    base["id"] = record_id("web", "page", base["page_id"])
+    return base

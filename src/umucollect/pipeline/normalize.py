@@ -1,5 +1,6 @@
 """
-`umucollect normalize`: raw runs -> common records (accounts, posts, comments).
+`umucollect normalize`: raw runs -> common records (accounts, posts, comments; pages of the
+websites of `sites:`, in normalized/web/).
 
 Output is organized the same way for every platform, whatever number of sources (Actor calls)
 it needs; only files with records are written:
@@ -28,12 +29,13 @@ from umucollect.normalize.fields import apply_field_policy
 from umucollect.normalize.thread import set_thread
 from umucollect.pipeline.runs import list_raw_runs, raw_run_path, resolve_run_id
 
-PLATFORMS = ("instagram", "twitter", "tiktok", "facebook", "youtube")
+PLATFORMS = ("instagram", "twitter", "tiktok", "facebook", "youtube", "web")
 
 RECORD_FILES = {
     "account": "accounts.jsonl",
     "post": "posts.jsonl",
     "comment": "comments.jsonl",
+    "page": "pages.jsonl",
 }
 
 
@@ -88,6 +90,8 @@ def _attach_media_refs(records: list[dict[str, Any]], payload: dict[str, Any]) -
             native_id = record.get("account_id")
         elif record["record_type"] == "post":
             native_id = record.get("post_id")
+        elif record["record_type"] == "page":
+            native_id = record.get("page_id")
         else:
             continue
         if native_id is not None:
@@ -143,7 +147,13 @@ def normalize_all(
             continue
 
         source_run = resolve_run_id(runs, run_id, source_id=source.id)
-        payload = read_json(raw_run_path(config, source, source_run))
+        raw_path = raw_run_path(config, source, source_run)
+        payload = read_json(raw_path)
+        payload["raw_dir"] = str(raw_path.parent)  # web pages: their HTML is in raw_dir/<run>/
+        if source.kind == "web" and source.options:
+            # What is taken out of the saved HTML follows the YAML of now (`extract:`), not the
+            # one of the day it was downloaded.
+            payload["options"] = source.options
 
         try:
             records = normalize_payload(payload)
@@ -164,6 +174,8 @@ def normalize_all(
             "account": payload.get("account", source.account),
             "category": payload.get("category", source.category),
             "query": payload.get("query", source.query),
+            # Super-category: social (networks) or web (websites); older raw files are social.
+            "kind": payload.get("kind") or source.kind,
         }
 
         for record in records:
@@ -191,7 +203,9 @@ def normalize_all(
                 write_jsonl(path, typed)
             elif path.exists():
                 path.unlink()  # derived file from a previous normalization of this run
-            counts[record_type] = len(typed)
+            # Pages are counted only for websites, the other types only for networks.
+            if typed or (record_type == "page") == (platform == "web"):
+                counts[record_type] = len(typed)
 
         results[f"{platform}/{source_run}"] = counts
 

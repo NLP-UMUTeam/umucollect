@@ -69,7 +69,11 @@ def download_source_media(
 ) -> Counter:
     """Download the media referenced in one raw run of a source (the latest one by default)."""
     run_id = resolve_run_id(list_raw_runs(config, source), run_id, source_id=source.id)
-    raw_payload = read_json(raw_run_path(config, source, run_id))
+    raw_path = raw_run_path(config, source, run_id)
+    raw_payload = read_json(raw_path)
+    raw_payload["raw_dir"] = str(raw_path.parent)  # web pages: their HTML is in raw_dir/<run>/
+    if source.kind == "web" and source.options:
+        raw_payload["options"] = source.options  # the YAML of now, as when normalizing
 
     media_root = media_root_path(config)
     token = _apify_token(config, source)

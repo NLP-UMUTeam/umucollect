@@ -6,7 +6,8 @@ What to export is described in the `exports:` block of the project YAML:
     exports:
       - id: posts_csv
         format: csv                 # csv | jsonl
-        dataset: posts              # accounts | posts | comments | media | snapshots
+        dataset: posts              # accounts | posts | comments | pages | media | snapshots
+                                    # | interactions | users
         fields: [platform, author_handle, created_at, text_raw, metrics.likes, metrics.views]
         filters: {platforms: [instagram, tiktok], since: 7d}
         path: "{base}/exports/{id}_{run_id}.csv"
@@ -48,7 +49,12 @@ SNAPSHOT_COLUMNS = ["record_id", "record_type", "run_id", "source_id", "observed
 
 # Column used by each filter, per dataset; None means the filter does not apply to it.
 SINCE_COLUMN = {"media": "downloaded_at", "snapshots": "observed_at"}
-HANDLE_COLUMN = {"accounts": "handle", "posts": "author_handle", "comments": "author_handle"}
+HANDLE_COLUMN = {
+    "accounts": "handle",
+    "posts": "author_handle",
+    "comments": "author_handle",
+    "pages": "site",
+}
 SNAPSHOT_PLATFORM = "substr(record_id, 1, instr(record_id, ':') - 1)"
 
 
@@ -140,15 +146,17 @@ def _where(dataset: str, filters: ExportFilters) -> tuple[list[str], list[Any]]:
         params.append(parse_since(filters.since).isoformat())
 
     if filters.published_since:
-        if dataset not in ("posts", "comments"):
-            raise ExportError("filters.published_since only applies to posts and comments")
+        if dataset not in ("posts", "comments", "pages"):
+            raise ExportError("filters.published_since only applies to posts, comments and pages")
         clauses.append("created_at >= ?")
         params.append(parse_since(filters.published_since).isoformat())
 
     if filters.accounts:
         column = HANDLE_COLUMN.get(dataset)
         if column is None:
-            raise ExportError("filters.accounts only applies to accounts, posts and comments")
+            raise ExportError(
+                "filters.accounts only applies to accounts, posts, comments and pages (site)"
+            )
         handles = [handle.lower().lstrip("@") for handle in filters.accounts]
         clauses.append(f"lower(ltrim({column}, '@')) IN ({', '.join('?' * len(handles))})")
         params.extend(handles)
