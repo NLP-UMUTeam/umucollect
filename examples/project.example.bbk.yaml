@@ -89,6 +89,8 @@ account_defaults:
   #   tiktok_videos: {input: {shouldDownloadVideos: false}}
   #   instagram_comments: {max_results: 100, max_charge_usd: 0.5}
 
+# Super-category of the sources: `accounts:` and `queries:` are social networks (kind: social);
+# websites go in `sites:` (kind: web). Every record keeps it in collection.kind.
 accounts:
   - id: bbk                # source ids: bbk_<platform>_<kind>, e.g. bbk_instagram_posts
     category: event        # free label, kept in every record (collection.category)
