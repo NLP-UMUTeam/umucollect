@@ -4,11 +4,12 @@
 
 # UMUCollect
 
-Local-first data collection and normalization toolkit for social media.
+Local-first data collection and normalization toolkit for social media and websites.
 
-UMUCollect collects accounts, posts, comments and media from social media platforms, keeps every
-raw response, normalizes everything to a common format and stores it in a local SQLite database.
-A project is described in a YAML file and run with a single command.
+UMUCollect collects accounts, posts, comments and media from social media platforms, and the pages
+of any website (news, forums, recipes...) by following their links. It keeps every raw response,
+normalizes everything to a common format and stores it in a local SQLite database. A project is
+described in a YAML file and run with a single command.
 
 ## Features
 
@@ -20,6 +21,15 @@ A project is described in a YAML file and run with a single command.
   crontab with `umucollect cron install`.
 * Platforms: Instagram, X/Twitter, TikTok and Facebook through [Apify](https://apify.com) Actors,
   and YouTube through the official YouTube Data API (by channel or by keyword search).
+* Websites of any kind (`sites:`): a crawler that follows the links of each site (like
+  spatie/crawler or Crawlee), with its own user agent, a delay between requests and robots.txt;
+  it keeps the whole HTML of every page and the state of every URL (incremental, with retries),
+  and the sites are crawled at the same time. Every page becomes a `page` record with the same
+  fields whatever the site (title, description, main text, authors, dates, language, what the
+  page says it is), plus the parts of its HTML asked for in the YAML (metadata, Open Graph,
+  JSON-LD, links, images, CSS selectors...). Sitemaps are optional.
+* Two super-categories of sources, `social` (networks) and `web` (websites), kept in every record
+  (`collection.kind`).
 * Raw data is never overwritten: every collection run has its own run id and raw file.
 * Chained sources: a source can take its input from another one collected earlier in the same run
   (e.g. comments of the posts just collected).
@@ -68,9 +78,9 @@ unexpected error in any other step stops the run. Each step can also be run on i
 
 | Command | What it does |
 |---|---|
-| `umucollect collect <yaml>` | Calls the Actors/APIs of every source and writes the raw responses. All sources of one call share the same run id. `--source` runs a single source. |
+| `umucollect collect <yaml>` | Calls the Actors/APIs of every source (and crawls the websites) and writes the raw responses. All sources of one call share the same run id. `--source` runs a single source. |
 | `umucollect media <yaml>` | Downloads the media referenced in the latest raw run of each source. |
-| `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments. `--run` picks a run; `--all-sources` also normalizes the raw data of sources no longer in the YAML (renamed, or of a disabled platform). |
+| `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments (pages for websites, from their saved HTML). `--run` picks a run; `--all-sources` also normalizes the raw data of sources no longer in the YAML (renamed, or of a disabled platform). |
 | `umucollect index <yaml>` | Loads the normalized records into SQLite. `--platform` and `--run` restrict it. |
 | `umucollect export <yaml>` | Writes the `exports:` of the YAML to CSV or JSON Lines (optional pipeline step `export`). |
 
@@ -96,6 +106,15 @@ collection date. The cost comes from the Apify run metadata stored in the raw fi
 (`apify_run.usageTotalUsd`); sources that do not use Apify (the YouTube API) cost 0, and runs
 collected before costs were recorded show `?`.
 
+Projects with websites (`sites:`) also get:
+
+- **Websites**: one row per site with the URLs found and downloaded (+new), % downloaded, pending,
+  failed and other states (`not_html`, `other_language`, `excluded`); the % of pages with text
+  (at least 200 characters), date and image; pages served from another URL (redirected, e.g. a
+  login notice); pages and seconds of its last run; last download.
+- **Pages by type** (`page_type`: what each page says it is) and **by section** (first part of the
+  URL path; the 10 most frequent of each site).
+
 ## Exports
 
 Exports are defined in the `exports:` block of the YAML and written with `umucollect export <yaml>`
@@ -105,13 +124,14 @@ Exports are defined in the `exports:` block of the YAML and written with `umucol
 exports:
   - id: posts_csv
     format: csv                 # csv | jsonl
-    dataset: posts              # accounts | posts | comments | media | snapshots | interactions | users
+    dataset: posts              # accounts | posts | comments | pages | media | snapshots
+                                # | interactions | users
     fields: [platform, author_handle, created_at, text_raw, metrics.likes, metrics.views]
     filters:
       platforms: [instagram, tiktok]
-      accounts: [bilbaobbklive]      # account handle, or author of posts/comments
+      accounts: [bilbaobbklive]      # account handle, or author of posts/comments (site of pages)
       since: 7d                      # collected since: yesterday, today, 7d or a date
-      published_since: 2026-09-01    # published since (posts and comments)
+      published_since: 2026-09-01    # published since (posts, comments and pages)
     path: "{base}/exports/{id}_{date}.csv"   # {base}, {id}, {run_id}, {date}
 ```
 
@@ -305,6 +325,70 @@ queries:
 Sources are `<query>_<platform>_search` (and `_comments`); every record keeps the terms in
 `collection.query`. See `src/umucollect/config/queries.py`.
 
+### Websites
+
+`sites:` crawls websites of any kind (news, forums, recipes, institutions...). See
+[`examples/project.example.web.yaml`](examples/project.example.web.yaml) for a complete project.
+
+```yaml
+site_defaults:               # every site can change any of them
+  discovery: [links]         # links: follow the links of the site; add `sitemap` to read its sitemaps
+  max_depth: 1               # link levels followed from the start pages
+  max_pages: 50              # pages downloaded per run and site (the rest stay pending)
+  max_new_urls: 500          # new URLs registered per run and site
+  delay: 2.0                 # seconds between requests to the same site
+  since_days: 7              # leave out pages with an older date in their URL or sitemap (0: no limit)
+  languages: [es]            # only pages in these languages (<html lang>); empty: any
+  extract:                   # parts of the HTML kept in every page record (default: all)
+    exclude: [links]         # or include: [meta, jsonld]
+
+sites:
+  - id: abc
+    url: https://www.abc.es
+    exclude_sections: [autor]                  # first part of the path to leave out
+  - id: forocoches
+    url: https://forocoches.com
+    start_urls: [/foro/, /foro/forumdisplay.php?f=2]   # downloaded again on every run
+    since_days: 0
+    exclude_urls: ["/member\\.php"]             # regular expressions (also include_urls)
+    extract:
+      selectors:                               # own parts, by name, with CSS selectors
+        mensajes: 'div[id^="post_message_"]'
+        autores: {css: 'div[id^="postmenu_"] > a', attr: href}
+```
+
+Every site is a source `<id>_web` (`kind: web`) and goes through the same steps as the networks:
+
+1. **collect** (`connectors/web/`): on every run, the start pages (`start_urls`, else the front
+   pages of `sections`, else `url`) are downloaded again; then the pending URLs of the site,
+   nearest first (depth), newest first (date in the URL or sitemap), up to `max_pages`. The whole
+   HTML of every page is kept, and its links that belong to the crawl are registered as pending
+   one level deeper, up to `max_depth`. Every page of the site that is not a file can be crawled
+   (also URLs with `?`), except what the rules of the YAML leave out (`sections`,
+   `exclude_sections`, `include_urls`, `exclude_urls`, `since_days`, `languages`). A page is
+   downloaded once, except the start pages; failed ones are retried in later runs. Links are
+   cleaned (no `#fragment`, no tracking parameters, no unfilled JavaScript templates).
+2. **media**: the images of each page's own content (those of its main JSON-LD object, else its
+   `og:image` unless the page says it is the site itself, `og:type: website`), not logos or menus;
+   videos only if `media.types.videos` is on.
+3. **normalize**: a `page` record per downloaded page, from the saved HTML and the YAML of now: a
+   change of `extract:` takes effect by normalizing again, without downloading anything.
+
+| Part of the HTML (`extract`) | What |
+|---|---|
+| `text` | Main text without menus, headers, footers or ads (and comments of forums and blogs), with [trafilatura](https://trafilatura.readthedocs.io); goes to `text_raw`. |
+| `meta` | `<title>`, `<html lang>`, `<meta name=...>` (description, author, keywords), canonical URL. |
+| `opengraph` / `twitter` | `og:*` and `article:*` / `twitter:*` tags. |
+| `jsonld` | Schema.org objects of `<script type="application/ld+json">`. |
+| `links` / `images` | Links with their text / images with their alternative text. |
+| `headings` / `dates` / `feeds` | `<h1>`...`<h6>` / `<time datetime>` / RSS and Atom feeds announced. |
+| `selectors` | What the CSS selectors of the YAML find, by name (text, an attribute or the HTML of each element). |
+
+The common fields of a page come from its main JSON-LD object (the one that says it is the main
+entity of the page, else the first one that is not about the site: `WebSite`, `Organization`,
+`BreadcrumbList`...), its Open Graph tags or its `<meta>` tags, the first one that gives them.
+Pages built with JavaScript only give what their HTML has (no browser is run).
+
 ### Sources
 
 | `platform` / `backend` | Use |
@@ -314,6 +398,7 @@ Sources are `<query>_<platform>_search` (and `_comments`); every record keeps th
 | `apify` / `actor` | Any Apify Actor: `options.actor_id` and `options.input` are sent as is. Extra datasets linked by the Actor (fields ending in `DatasetUrl`, e.g. TikTok comments) are also saved. |
 | `youtube` / `api` with `connector: channel` | A channel (`link` to `/@handle`, `/user/name` or `/channel/id`): channel data, latest `max_videos` videos (or `video_ids`; `published_after` keeps only videos from a date), all comments and replies. |
 | `youtube` / `api` | Keyword search (`options.query` or `options.queries`). |
+| `web` / `crawler` | A website; written in `sites:` (see Websites). |
 
 `options.max_results` and `options.max_charge_usd` limit any Apify source: Apify stops the Actor
 and charges nothing beyond them (run options `maxItems` and `maxTotalChargeUsd`).
@@ -336,7 +421,10 @@ Normalization and media extraction depend on the Actor's output format. Supporte
 {base}/normalized/<platform>/<run_id>/accounts.jsonl  normalized records, one folder per platform
 {base}/normalized/<platform>/<run_id>/posts.jsonl
 {base}/normalized/<platform>/<run_id>/comments.jsonl
-{media}/<platform>/<account|post>/<id>/...            downloaded files ({media} = storage.media.path)
+{base}/raw/<site>_web/<run_id>.json                   websites: index of the run (one entry per page)
+{base}/raw/<site>_web/<run_id>/<page_id>.html.gz      websites: the whole HTML of every page
+{base}/normalized/web/<run_id>/pages.jsonl            websites: one record per downloaded page
+{media}/<platform>/<account|post|page>/<id>/...       downloaded files ({media} = storage.media.path)
 {base}/db.sqlite                                      project database
 {base}/manifests/<run_id>.json                        what each run did, its problems and its cost
 {base}/logs/
@@ -360,6 +448,8 @@ versions (`raw/<source_id>/<platform>_raw.json`) are read as the run `legacy`.
 | `comments` | Comments and replies, with `post_id`, `parent_comment_id` and `depth`. |
 | `snapshots` | Values seen in each run (followers, likes, views...): the history. |
 | `media` | Downloaded files: owner, role, path (relative to `storage.media.path`), sha256, run id, status. |
+| `pages` | Latest version of each web page (site, section, depth, type, title, dates, text...). |
+| `web_urls` | Every URL of every website and its state: `pending`, `downloaded`, `failed` (retried up to 3 times), `not_html`, `other_language` or `excluded`; where it was found, depth, date, attempts, HTTP status, error. |
 
 Records have ids like `instagram:post:<id>`, a `platform` column, the main fields as columns and
 the whole record in `data_json` (the fields kept by the `normalization:` block, see below). Rules: dates in UTC ISO 8601; `null` only when the platform does not provide a
@@ -382,7 +472,7 @@ normalization:
   profile: standard        # minimal | standard (default) | full
   keep_raw: false          # optional, overrides the profile
   keep_extra: true         # optional, overrides the profile
-  fields:                  # optional, per record type: account, post, comment
+  fields:                  # optional, per record type: account, post, comment, page
     post:    {add: [hashtags, location], exclude: [metrics.saves]}   # profile + these - these
     comment: {include: [text_raw, created_at, author_handle, likes]} # only these
 ```
