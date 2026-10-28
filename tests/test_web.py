@@ -769,3 +769,55 @@ def test_media_of_saved_pages_only_the_main_content(tmp_path):
         ("page", "image", "https://img.es/paro.jpg"),  # its JSON-LD, before its og:image
         ("page", "image", "https://img.es/entrada.jpg"),  # og:image of an article
     ]  # not the logo of the home page (og:type website)
+
+
+def test_stats_of_websites(tmp_path):
+    """`umucollect stats` for websites: state of the URLs, what the pages have, types, sections."""
+    import json
+
+    from umucollect.pipeline.index import index_all
+    from umucollect.pipeline.normalize import normalize_all
+    from umucollect.stats import compute_stats
+    from umucollect.stats_view import print_stats
+
+    run = "20261027T120000Z"
+    project = UMUCollectProjectConfig.model_validate(
+        {
+            "project": {"id": "t"},
+            "paths": {"base": str(tmp_path)},
+            "sites": [{"id": "sitio", "url": SITE + "/"}],
+            "site_defaults": {"delay": 0},
+        }
+    )
+    source = project.sources[0]
+    payload, _, _ = crawl(tmp_path, source, run_id=run)
+    raw = tmp_path / "raw" / source.id / f"{run}.json"
+    raw.write_text(json.dumps({"source_id": source.id, "kind": "web", **payload}))
+    normalize_all(project)
+    index_all(project)
+
+    result = compute_stats(project, since="2026-01-01")
+    [site] = result["sites"]
+    assert (site["site"], site["found"], site["downloaded"], site["failed"]) == ("sitio", 9, 7, 1)
+    assert (site["other"], site["pending"], site["downloaded_pct"]) == (1, 0, 77.8)  # not_html
+    assert site["pages"] == 7 and site["with_date"] == 1  # the news (JSON-LD and URL date)
+    assert (site["last_run_pages"], site["runs"]) == (9, 1)
+    types = {row["page_type"]: row["pages"] for row in result["site_types"]}
+    assert types == {None: 4, "NewsArticle": 1, "OpinionNewsArticle": 1, "Recipe": 1}
+    assert {row["section"] for row in result["site_sections"]} == {
+        None,
+        "seccion",
+        "foro",
+        "noticias",
+        "recetas",
+        "item",
+    }
+    assert "sitio" in json.dumps(compute_stats(project, platforms=["web"])["sites"])
+    assert "sites" not in compute_stats(project, platforms=["instagram"])
+
+    from rich.console import Console
+
+    console = Console(record=True, width=200)
+    print_stats(result, console)
+    text = console.export_text()
+    assert "Websites" in text and "Pages by type" in text and "Accounts" not in text

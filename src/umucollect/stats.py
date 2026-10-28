@@ -7,7 +7,9 @@ Sources of information:
   new, coverage of comments and media, evolution over time and top content;
 - the raw files (`raw/<source_id>/<run_id>.json`): number of collection runs and Apify cost
   (`apify_run.usageTotalUsd`, recorded since the Apify client runs Actors asynchronously);
-- the manifests (`manifests/<run_id>.json`): the last run, its duration and its problems.
+- the manifests (`manifests/<run_id>.json`): the last run, its duration and its problems;
+- for websites (`sites:`): the state of every URL (`web_urls`), the downloaded pages (`pages`)
+  and the last raw index of every site (pages and seconds of its last run).
 
 The main table follows the statistics page of the team's news crawler: one row per platform
 (or source, or account) with totals, what is new since a date, success rates and last dates,
@@ -29,6 +31,10 @@ from umucollect.pipeline.collect import apify_runs, uses_apify
 from umucollect.pipeline.runs import list_raw_runs, raw_run_path
 
 ENGAGEMENT_METRICS = ("likes", "comments", "shares")
+SECTIONS_SHOWN = 10  # sections of each website in the statistics (the most frequent)
+# A page "has text" with at least this many characters (shorter ones are usually a menu, a notice
+# or a page built with JavaScript that did not run).
+MIN_TEXT_CHARS = 200
 
 
 def parse_since(value: str | None, *, now: datetime | None = None) -> datetime:
@@ -389,7 +395,8 @@ def field_fill_rates(
     counts: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     totals: dict[tuple[str, str], int] = defaultdict(int)
 
-    for table in ("accounts", "posts", "comments"):
+    tables = ("accounts", "posts", "comments", "pages")
+    for table in [table for table in tables if _has_table(connection, table)]:
         for row in connection.execute(
             f"SELECT platform, data_json FROM {table} WHERE {where}", params
         ):
@@ -397,7 +404,7 @@ def field_fill_rates(
             totals[key] += 1
             record = json.loads(row["data_json"])
             for name, value in record.items():
-                if name in ("raw", "extra", "collection"):
+                if name in ("raw", "extra", "collection", "extracted"):
                     continue
                 if isinstance(value, dict):
                     for sub, sub_value in value.items():
@@ -420,6 +427,122 @@ def field_fill_rates(
         for (table, platform), fields in sorted(counts.items())
         for field, n in sorted(fields.items())
     ]
+
+
+# --- Websites (`sites:`) -------------------------------------------------------------------
+
+# Statuses of web_urls that are neither pending, downloaded nor failed (see connectors/web/).
+WEB_OTHER_STATUSES = ("not_html", "other_language", "excluded")
+
+
+def _has_table(connection: sqlite3.Connection, table: str) -> bool:
+    query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return connection.execute(query, (table,)).fetchone() is not None
+
+
+def _same_page(url: str | None, final_url: str | None) -> bool:
+    """Whether a page was served at the URL asked for (not redirected elsewhere)."""
+    if not url or not final_url:
+        return True
+    return url.rstrip("/").split("://", 1)[-1] == final_url.rstrip("/").split("://", 1)[-1]
+
+
+def site_rows(
+    connection: sqlite3.Connection, config: UMUCollectProjectConfig, *, since: datetime
+) -> list[dict[str, Any]]:
+    """One row per website: URLs found (+new), downloaded (+new), % downloaded, pending, failed,
+    other states; pages normalized and how many have text (MIN_TEXT_CHARS), date and image; pages
+    served from
+    another URL (redirected: e.g. a login notice); last dates; pages and seconds of its last run.
+    """
+    # Only projects that crawl websites (an empty web_urls can exist in any project database).
+    if not _has_table(connection, "web_urls"):
+        return []
+    if connection.execute("SELECT 1 FROM web_urls LIMIT 1").fetchone() is None:
+        return []
+    since_iso = since.isoformat()
+    others = ", ".join(f"'{status}'" for status in WEB_OTHER_STATUSES)
+    rows: dict[str, dict[str, Any]] = {}
+    for row in connection.execute(
+        f"""
+        SELECT site, COUNT(*) AS found, SUM(found_at >= ?) AS found_new,
+               SUM(status = 'downloaded') AS downloaded,
+               SUM(status = 'downloaded' AND downloaded_at >= ?) AS downloaded_new,
+               SUM(status = 'pending') AS pending, SUM(status = 'failed') AS failed,
+               SUM(status IN ({others})) AS other,
+               MAX(found_at) AS last_found_at, MAX(downloaded_at) AS last_downloaded_at
+        FROM web_urls GROUP BY site
+        """,
+        (since_iso, since_iso),
+    ):
+        counts = ("found", "found_new", "downloaded", "downloaded_new", "pending", "failed")
+        entry = {key: row[key] or 0 for key in (*counts, "other")}
+        entry["last_found_at"] = row["last_found_at"]
+        entry["last_downloaded_at"] = row["last_downloaded_at"]
+        entry["downloaded_pct"] = _pct(entry["downloaded"], entry["found"])
+        rows[row["site"]] = {"site": row["site"], **entry}
+
+    if _has_table(connection, "pages"):
+        for row in connection.execute(
+            """
+            SELECT site, url, created_at,
+                   json_extract(data_json, '$.final_url') AS final_url,
+                   length(json_extract(data_json, '$.text_raw')) AS text_length,
+                   json_extract(data_json, '$.image') AS image
+            FROM pages
+            """
+        ):
+            entry = rows.setdefault(row["site"], {"site": row["site"]})
+            entry["pages"] = entry.get("pages", 0) + 1
+            has_text = (row["text_length"] or 0) >= MIN_TEXT_CHARS
+            entry["with_text"] = entry.get("with_text", 0) + has_text
+            entry["with_date"] = entry.get("with_date", 0) + bool(row["created_at"])
+            entry["with_image"] = entry.get("with_image", 0) + bool(row["image"])
+            entry["redirected"] = entry.get("redirected", 0) + (
+                not _same_page(row["url"], row["final_url"])
+            )
+        for entry in rows.values():
+            for name in ("text", "date", "image"):
+                entry[f"{name}_pct"] = _pct(entry.get(f"with_{name}", 0), entry.get("pages"))
+
+    for source in config.sources:
+        if source.kind != "web" or (source.account or source.id) not in rows:
+            continue
+        runs = list_raw_runs(config, source)
+        if runs:
+            index = read_json(raw_run_path(config, source, runs[-1]))
+            rows[source.account or source.id].update(
+                runs=len(runs),
+                last_run_id=runs[-1],
+                last_run_pages=len(index.get("pages") or []),
+                last_run_seconds=index.get("seconds"),
+            )
+    return [rows[site] for site in sorted(rows)]
+
+
+def site_breakdown(
+    connection: sqlite3.Connection, column: str, *, since: datetime, top: int | None = None
+) -> list[dict[str, Any]]:
+    """Pages per website and `page_type` or `section` (+new since `since`), most frequent first;
+    `top`: at most that many per website."""
+    if not _has_table(connection, "pages"):
+        return []
+    rows = connection.execute(
+        f"""
+        SELECT site, {column} AS value, COUNT(*) AS pages, SUM(first_seen_at >= ?) AS new
+        FROM pages GROUP BY site, {column} ORDER BY site, pages DESC, value
+        """,
+        (since.isoformat(),),
+    ).fetchall()
+    result, shown = [], defaultdict(int)
+    for row in rows:
+        if top is not None and shown[row["site"]] >= top:
+            continue
+        shown[row["site"]] += 1
+        result.append(
+            {"site": row["site"], column: row["value"], "pages": row["pages"], "new": row["new"]}
+        )
+    return result
 
 
 def last_run(config: UMUCollectProjectConfig) -> dict[str, Any] | None:
@@ -470,6 +593,13 @@ def compute_stats(
         result["totals"] = totals_row(rows, by)
         result["accounts"] = account_rows(connection, platforms)
         result["cost_by_source"] = costs
+        if platforms is None or "web" in platforms:
+            result["sites"] = site_rows(connection, config, since=since_dt)
+            if result["sites"]:
+                result["site_types"] = site_breakdown(connection, "page_type", since=since_dt)
+                result["site_sections"] = site_breakdown(
+                    connection, "section", since=since_dt, top=SECTIONS_SHOWN
+                )
 
         if top:
             result["top_posts"] = top_posts(connection, n=top, platforms=platforms)
