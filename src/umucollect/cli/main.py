@@ -344,10 +344,11 @@ def export(
         typer.echo(f"ERROR: {error}", err=True)
         raise typer.Exit(code=1)
 
+    # Status messages go to stderr, so that `--out /dev/stdout` can be piped to other tools.
     if not results:
-        typer.echo("No exports in the YAML (add an exports: block or use --dataset).")
+        typer.echo("No exports in the YAML (add an exports: block or use --dataset).", err=True)
     for result in results:
-        typer.echo(f"{result.export_id}: {result.rows} rows -> {result.path}")
+        typer.echo(f"{result.export_id}: {result.rows} rows -> {result.path}", err=True)
 
 
 @app.command("stats")
