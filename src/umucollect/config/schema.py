@@ -199,15 +199,58 @@ class SelectorRule(BaseModel):
         return value
 
 
+def _check_css(value: str | None) -> str | None:
+    if value is not None:
+        SelectorRule(css=value)
+    return value
+
+
+class ValueRule(BaseModel):
+    """A value inside an item: the element found with `css` (None: the item itself), its text or
+    its attribute `attr`, and, with `pattern`, the first group of that regular expression (e.g.
+    `post521248235` with `(\\d+)` -> 521248235). A plain string is the CSS of its text."""
+
+    css: str | None = None
+    attr: str | None = None
+    pattern: str | None = None
+
+    _css = field_validator("css")(classmethod(lambda cls, value: _check_css(value)))
+
+
+class ItemsConfig(BaseModel):
+    """Repeated blocks of a page that are records of their own: the messages of a forum thread,
+    the comments of a blog... (normalize/html.py). Each item becomes a `comment` record of the
+    page, with its author, date, text (without the quotes of other items), whom it quotes and
+    its images."""
+
+    selector: str  # CSS of every item
+    id: str | ValueRule = ValueRule(attr="id")  # unique id of the item in the site
+    author: str | ValueRule | None = None
+    date: str | ValueRule | None = None
+    text: str | None = None  # CSS of the text inside the item (default: the whole item)
+    quote: str | None = None  # CSS of quoted items inside the text (kept apart)
+    quote_author: str | ValueRule | None = None  # inside each quote
+    quote_id: str | ValueRule | None = None  # inside each quote: id of the quoted item
+    exclude_media: str | None = None  # CSS of images that are not content (e.g. emoticons)
+    date_languages: list[str] = Field(default_factory=list)  # e.g. [es]: "Ayer 20:19"
+    timezone: str | None = None  # of the dates written in the page (default: UTC)
+
+    _css = field_validator("selector", "text", "quote", "exclude_media")(
+        classmethod(lambda cls, value: _check_css(value))
+    )
+
+
 class ExtractConfig(BaseModel):
     """Parts of the HTML of every page kept in its `page` record (`extracted`), as with
     `sections` / `exclude_sections`: all by default; only `include` if given; minus `exclude`
     (normalize/html.py). The whole HTML is always kept in raw/. `selectors`: own parts, by
-    name, with CSS selectors (e.g. mensajes: 'div[id^="post_message_"]')."""
+    name, with CSS selectors (e.g. mensajes: 'div[id^="post_message_"]'). `items`: repeated
+    blocks that become records of their own (forum messages)."""
 
     include: list[EXTRACT_PARTS] | None = None
     exclude: list[EXTRACT_PARTS] | None = None
     selectors: dict[str, str | SelectorRule] | None = None
+    items: ItemsConfig | None = None
 
     @field_validator("selectors")
     @classmethod
@@ -229,6 +272,11 @@ class SiteDefaults(BaseModel):
     max_depth: int = Field(default=1, ge=0)  # link levels followed from the start pages
     max_pages: int = Field(default=50, ge=1)  # pages downloaded per run and site
     max_new_urls: int = Field(default=500, ge=1)  # new URLs registered per run and site
+    # Pages of the same item (a forum thread, a listing) followed after the first one: a link
+    # that is the same URL changing only one of `page_params` (or /page/N/) keeps the depth of
+    # its first page. 1: only the first page.
+    follow_pages: int = Field(default=1, ge=1)
+    page_params: list[str] = Field(default_factory=lambda: ["page", "pagina", "p"])
     delay: float = Field(default=1.0, ge=0)
     timeout_seconds: int = Field(default=30, ge=1)
     user_agent: str = "UMUCollect/1.0 (research; Universidad de Murcia)"
@@ -265,6 +313,19 @@ class SiteConfig(BaseModel):
     max_depth: int | None = Field(default=None, ge=0)
     max_pages: int | None = Field(default=None, ge=1)
     max_new_urls: int | None = Field(default=None, ge=1)
+    follow_pages: int | None = Field(default=None, ge=1)
+    page_params: list[str] | None = None
+    # Highlighted boxes of the site's pages, by name: the CSS selector of their links (e.g.
+    # tendencias: '#sidebar p.ellipse > a'). Each time a downloaded page has them, they are kept
+    # with their position in `web_highlights` and downloaded first.
+    highlights: dict[str, str] | None = None
+
+    @field_validator("highlights")
+    @classmethod
+    def _highlight_css(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        for css in (value or {}).values():
+            SelectorRule(css=css)
+        return value
     delay: float | None = Field(default=None, ge=0)
     timeout_seconds: int | None = Field(default=None, ge=1)
     user_agent: str | None = None

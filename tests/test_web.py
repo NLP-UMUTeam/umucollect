@@ -72,12 +72,12 @@ def links(*hrefs):
     return "".join(f'<a href="{href}">x</a>' for href in hrefs)
 
 
-def page(*objects, head=""):
+def page(*objects, head="", body="..."):
     blocks = "".join(
         f'<script type="application/ld+json">{__import__("json").dumps(obj)}</script>'
         for obj in objects
     )
-    return f'<html lang="es"><head>{head}{blocks}</head><body>...</body></html>'
+    return f'<html lang="es"><head>{head}{blocks}</head><body>{body}</body></html>'
 
 
 NEWS = {
@@ -182,8 +182,7 @@ def test_crawl_any_kind_of_page_and_save_its_html(tmp_path):
         "/item?id=5",
         "/documento",
         "/roto",
-        "/?page=2",
-    ]
+    ]  # not /?page=2: the next page of the home page (follow_pages 1 by default)
     assert pages["/"]["depth"] == 0 and pages["/item?id=5"]["depth"] == 1
     assert pages["/item?id=5"]["found_via"] == SITE + "/"
     assert pages["/foro/forumdisplay.php?f=2"]["section"] == "foro"
@@ -202,7 +201,7 @@ def test_crawl_any_kind_of_page_and_save_its_html(tmp_path):
     with gzip.open(saved, "rt", encoding="utf-8") as handle:
         assert handle.read() == site_pages()[SITE + "/noticias/sube-el-paro-20261026.html"][1]
     assert news["language"] == "es" and news["bytes"] > 0
-    assert pages["/"]["links"] == 12 and pages["/"]["new_links"] == 8  # 11 <a> + rel=next
+    assert pages["/"]["links"] == 12 and pages["/"]["new_links"] == 7  # 11 <a> + rel=next
 
     # Second run: the start page again, a new link on it; the rest is not downloaded again,
     # the failed page is retried.
@@ -660,12 +659,12 @@ def test_pages_from_the_saved_html(tmp_path):
         json.dumps({"source_id": source.id, "kind": "web", "options": {}, **payload})
     )
 
-    assert normalize_all(project)[f"web/{run}"] == {"page": 7}
-    assert index_all(project)[f"web/{run}"] == {"inserted": 7}
+    assert normalize_all(project)[f"web/{run}"] == {"page": 6}
+    assert index_all(project)[f"web/{run}"] == {"inserted": 6}
     result = run_export(project, ExportConfig(id="p", format="csv", dataset="pages"), run_id=run)
     header, *lines = result.path.read_text(encoding="utf-8").splitlines()
     assert header.startswith("id,platform,page_id,url,site,section,depth,page_type,title")
-    assert len(lines) == 7
+    assert len(lines) == 6
     rows = {
         json.loads(line)["url"].removeprefix(SITE): json.loads(line)
         for line in (tmp_path / "normalized" / "web" / run / "pages.jsonl").open()
@@ -677,7 +676,6 @@ def test_pages_from_the_saved_html(tmp_path):
         "/foro/forumdisplay.php?f=2": None,
         "/recetas/tortilla": "Recipe",
         "/item?id=5": "OpinionNewsArticle",
-        "/?page=2": None,
     }
     news = rows["/noticias/sube-el-paro-20261026.html"]
     assert (news["title"], news["text_raw"], news["section"], news["lang"]) == (
@@ -798,12 +796,12 @@ def test_stats_of_websites(tmp_path):
 
     result = compute_stats(project, since="2026-01-01")
     [site] = result["sites"]
-    assert (site["site"], site["found"], site["downloaded"], site["failed"]) == ("sitio", 9, 7, 1)
-    assert (site["other"], site["pending"], site["downloaded_pct"]) == (1, 0, 77.8)  # not_html
-    assert site["pages"] == 7 and site["with_date"] == 1  # the news (JSON-LD and URL date)
-    assert (site["last_run_pages"], site["runs"]) == (9, 1)
+    assert (site["site"], site["found"], site["downloaded"], site["failed"]) == ("sitio", 8, 6, 1)
+    assert (site["other"], site["pending"], site["downloaded_pct"]) == (1, 0, 75.0)  # not_html
+    assert site["pages"] == 6 and site["with_date"] == 1  # the news (JSON-LD and URL date)
+    assert (site["last_run_pages"], site["runs"]) == (8, 1)
     types = {row["page_type"]: row["pages"] for row in result["site_types"]}
-    assert types == {None: 4, "NewsArticle": 1, "OpinionNewsArticle": 1, "Recipe": 1}
+    assert types == {None: 3, "NewsArticle": 1, "OpinionNewsArticle": 1, "Recipe": 1}
     assert {row["section"] for row in result["site_sections"]} == {
         None,
         "seccion",
@@ -856,3 +854,188 @@ def test_section_is_what_the_page_says():
     news = {"@type": "NewsArticle", "headline": "N"}
     assert section("https://s.es/espana/madrid/n-1", breadcrumb, news) == ("Madrid", "foro")
     assert section("https://s.es/foro/listado", news) == ("foro", "foro")  # nothing said: URL
+
+
+# --- Forums: messages as records, whole threads, registered-only threads ---------------------
+
+FORUM = "https://foro.es"
+
+
+def message(number, author, text, extra=""):
+    return (
+        f'<div class="post" id="post{number}">'
+        f'<a class="user" href="member.php?u={number}">{author}</a>'
+        f'<span class="date">Ayer 20:19</span>'
+        f'<div class="body">{extra}{text}</div></div>'
+    )
+
+
+def forum_pages():
+    thread = f"{FORUM}/showthread.php?t=7"
+    pagination = "".join(f'<a href="showthread.php?t=7&amp;page={n}">{n}</a>' for n in range(2, 10))
+    quote = (
+        '<div class="quote">Cita de <b>ana</b> <a href="showthread.php?p=101">ver</a>'
+        '<div>Mi coche hace un ruido raro <img src="https://img.es/citada.jpg"></div></div>'
+    )
+    return {
+        f"{FORUM}/robots.txt": (200, ""),
+        f"{FORUM}/": (
+            200,
+            page(
+                body='<a href="/showthread.php?t=7">Hilo</a><a href="/showthread.php?t=8">Otro</a>'
+            ),
+        ),
+        thread: (
+            200,
+            page(
+                {
+                    "@type": "DiscussionForumPosting",
+                    "headline": "Ruido",
+                    "articleSection": "Coches",
+                },
+                body=message(101, "ana", "Mi coche hace un ruido raro")
+                + message(
+                    102,
+                    "bea",
+                    'Mirad esto <img src="/smilies/goofy.gif" class="emoticon">'
+                    '<img src="https://i.imgur.com/foto.jpeg"> <img src="https://i.imgur.com/risa.gif">',
+                    extra=quote,
+                )
+                + pagination,
+            ),
+        ),
+        f"{thread}&page=2": (200, page(body=message(103, "carla", "Será la correa") + pagination)),
+        f"{thread}&page=3": (200, page(body=message(104, "dani", "Llévalo al taller"))),
+        # t=8 is a registered-only thread: RedirectingSession answers with a notice.
+    }
+
+
+class RedirectingSession(FakeSession):
+    """Like the forum: a registered-only thread answers with a notice at another URL."""
+
+    def get(self, url, headers=None, timeout=None):
+        if url.endswith("t=8"):
+            self.requested.append(url)
+            notice = f"{FORUM}/misc.php?do=page&template=Info&tid=8"
+            return FakeResponse(notice, 200, page() + "<p>Solo para usuarios registrados</p>")
+        return super().get(url, headers, timeout)
+
+
+def forum_source(**options):
+    items = {
+        "selector": "div.post",
+        "id": {"attr": "id", "pattern": r"(\d+)"},
+        "author": "a.user",
+        "date": "span.date",
+        "text": "div.body",
+        "quote": "div.quote",
+        "quote_author": "b",
+        "quote_id": {"css": "a", "attr": "href", "pattern": r"p=(\d+)"},
+        "exclude_media": "img.emoticon",
+        "date_languages": ["es"],
+        "timezone": "Europe/Madrid",
+    }
+    return config(
+        [
+            {
+                "id": "foro",
+                "url": FORUM + "/",
+                "since_days": 0,
+                "extract": {"items": items},
+                **options,
+            }
+        ],
+        site_defaults={"delay": 0},
+    ).sources[0]
+
+
+def test_whole_threads_up_to_follow_pages(tmp_path):
+    payload, _, session = crawl(
+        tmp_path, forum_source(follow_pages=3), RedirectingSession(forum_pages())
+    )
+    pages = {p["url"].removeprefix(FORUM): p for p in payload["pages"]}
+    # Pages 2 and 3 of the thread at the depth of its first page (1); not page 4 and on.
+    assert pages["/showthread.php?t=7&page=2"]["depth"] == 1
+    assert pages["/showthread.php?t=7&page=3"]["depth"] == 1
+    assert not any("page=4" in url for url in session.requested)
+
+    # Without follow_pages, only the first page of each thread.
+    _, _, session = crawl(tmp_path / "b", forum_source(), RedirectingSession(forum_pages()))
+    assert not any("page=" in url for url in session.requested)
+
+
+def test_forum_messages_as_records_with_their_images(tmp_path):
+    from umucollect.media import extract_media_refs
+    from umucollect.normalize import normalize_payload
+    from umucollect.normalize.web import continuation
+
+    payload, _, _ = crawl(tmp_path, forum_source(follow_pages=3), RedirectingSession(forum_pages()))
+    payload["raw_dir"] = str(tmp_path / "raw" / "foro_web")
+    payload["options"] = forum_source(follow_pages=3).options
+    records = normalize_payload(payload)
+    pages = {r["url"].removeprefix(FORUM): r for r in records if r["record_type"] == "page"}
+    comments = {r["comment_id"]: r for r in records if r["record_type"] == "comment"}
+
+    thread = pages["/showthread.php?t=7"]
+    assert (thread["section"], thread["part_of"], thread["page_number"]) == ("Coches", None, None)
+    second = pages["/showthread.php?t=7&page=2"]
+    assert (second["part_of"], second["page_number"]) == (f"{FORUM}/showthread.php?t=7", 2)
+    notice = pages["/showthread.php?t=8"]
+    assert notice["redirected"] is True and thread["redirected"] is False
+
+    # Four messages of the thread (pages 1-3), all in it; none from the notice.
+    assert sorted(comments) == ["foro_101", "foro_102", "foro_103", "foro_104"]
+    thread_id = thread["page_id"]
+    assert {c["post_id"] for c in comments.values()} == {thread_id}
+    bea = comments["foro_102"]
+    assert bea["author_handle"] == "bea" and bea["text_raw"] == "Mirad esto"  # without the quote
+    assert (bea["parent_comment_id"], bea["reply_to_handle"], bea["depth"]) == (
+        "foro_101",
+        "ana",
+        1,
+    )
+    assert bea["extra"]["quotes"][0]["text"].startswith("Cita de ana")
+    assert bea["created_at"].endswith("+00:00") and bea["extra"]["date_text"] == "Ayer 20:19"
+    assert comments["foro_103"]["extra"]["page_number"] == 2
+    assert continuation(f"{FORUM}/showthread.php?t=7&page=2", ["page"])[1] == 2
+
+    # The images of each message are its own: not the emoticon, not the one of the quote.
+    refs = [r for r in extract_media_refs(payload) if r.owner_type == "comment"]
+    assert [(r.owner_id, r.role, r.url) for r in refs] == [
+        ("foro_102", "image", "https://i.imgur.com/foto.jpeg"),
+        ("foro_102", "gif", "https://i.imgur.com/risa.gif"),
+    ]
+
+
+def test_highlighted_boxes_kept_by_run_and_downloaded_first(tmp_path):
+    """highlights: the links of a box (e.g. the trending threads of a forum) with their
+    position, every run; they are downloaded before the other pending URLs."""
+    import sqlite3
+
+    def home(*threads):
+        trending = "".join(f'<p><a href="/showthread.php?t={t}">Hilo {t}</a></p>' for t in threads)
+        others = "".join(f'<a href="/showthread.php?t={t}">x</a>' for t in range(20, 25))
+        return page(body=f'{others}<div id="trending">{trending}</div>')
+
+    pages = forum_pages()
+    pages[f"{FORUM}/"] = (200, home(9, 7))
+    source = forum_source(highlights={"tendencias": "#trending a"}, max_pages=2)
+    payload, _, session = crawl(tmp_path, source, RedirectingSession(pages))
+    # The home page, then the first trending thread (not the links before it in the page).
+    assert session.requested[1:3] == [f"{FORUM}/", f"{FORUM}/showthread.php?t=9"]
+    assert payload["pages"][0]["highlights"] == {
+        "tendencias": [f"{FORUM}/showthread.php?t=9", f"{FORUM}/showthread.php?t=7"]
+    }
+
+    pages[f"{FORUM}/"] = (200, home(7))
+    crawl(tmp_path, source, RedirectingSession(pages), run_id="R2")
+    rows = (
+        sqlite3.connect(tmp_path / "db.sqlite")
+        .execute("SELECT run_id, name, rank, url FROM web_highlights ORDER BY run_id, rank")
+        .fetchall()
+    )
+    assert [(run, name, rank, url.removeprefix(FORUM)) for run, name, rank, url in rows] == [
+        ("R1", "tendencias", 1, "/showthread.php?t=9"),
+        ("R1", "tendencias", 2, "/showthread.php?t=7"),
+        ("R2", "tendencias", 1, "/showthread.php?t=7"),
+    ]

@@ -12,7 +12,11 @@ followed. On every run:
 Every downloaded page: its HTML goes to raw/<source>/<run_id>/<page_id>.html.gz, and its links
 that belong to the crawl (discover.in_crawl: the rules of the YAML) are registered as pending,
 one level deeper, up to `max_depth` (at most `max_new_urls` new ones per run). A page is
-downloaded once (except the start pages); failed ones are retried in later runs; a pending URL
+downloaded once (except the start pages); failed ones are retried in later runs. The next pages
+of the same item (a forum thread: the same URL changing only its page number, `page_params`)
+are followed at the same depth, up to `follow_pages` pages. The links of highlighted boxes
+(`highlights`, e.g. trending threads) are kept in `web_highlights`, with their position, every
+time a page has them, and downloaded before the other pending URLs. A pending URL
 that the rules no longer accept (e.g. a new `exclude_urls`) is marked excluded, not downloaded.
 
 What is taken out of the HTML (JSON-LD, title, text...) is done when normalizing, from the saved
@@ -32,8 +36,10 @@ from urllib.parse import urljoin
 from umucollect.connectors.web.client import WebClient
 from umucollect.connectors.web.discover import (
     clean_url,
+    continuation,
     date_in_url,
     from_sitemaps,
+    highlighted_links,
     in_crawl,
     language_ok,
     links_of,
@@ -125,6 +131,24 @@ def collect_site(
         store.web_add_urls(site, fresh[:room], run_id)
         new_urls.extend(fresh[: max(room, 0)])
 
+    follow_pages = int(options.get("follow_pages") or 1)
+    page_params = options.get("page_params") or []
+
+    def next_links(links: list[str], page_url: str, depth: int) -> list[dict[str, Any]]:
+        """Links to register from a page: the next pages of the same item (same URL changing
+        only its page number, up to `follow_pages`) at the same depth, as a continuation; the
+        other links one level deeper, up to `max_depth`."""
+        first, _ = continuation(page_url, page_params)
+        rows = []
+        for link in links:
+            link_first, number = continuation(link, page_params)
+            if link_first == first and number > 1:
+                if number <= follow_pages:
+                    rows.append({"url": link, "depth": depth, "found_via": page_url})
+            elif depth < max_depth:
+                rows.append({"url": link, "depth": depth + 1, "found_via": page_url})
+        return rows
+
     # Start pages: registered (depth 0) and downloaded on every run.
     starts = start_urls(options)
     store.web_add_urls(
@@ -183,8 +207,18 @@ def collect_site(
         else:
             links = links_of(page.text, page.url or url)
             before = len(new_urls)
-            if depth < max_depth:
-                register([{"url": link, "depth": depth + 1, "found_via": url} for link in links])
+            register(next_links(links, url, depth))
+            # Highlighted boxes (e.g. trending threads): kept with their position, run after
+            # run, and downloaded first (store.web_pending_urls).
+            for name, css in (options.get("highlights") or {}).items():
+                found = [
+                    link
+                    for link in highlighted_links(page.text, page.url or url, css)
+                    if in_crawl(link, options)
+                ]
+                if found:
+                    store.web_add_highlights(site, name, found, run_id, url)
+                    record.setdefault("highlights", {})[name] = found
             record.update(
                 status="downloaded",
                 language=html_language(page.text),

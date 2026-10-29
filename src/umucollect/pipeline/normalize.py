@@ -92,6 +92,8 @@ def _attach_media_refs(records: list[dict[str, Any]], payload: dict[str, Any]) -
             native_id = record.get("post_id")
         elif record["record_type"] == "page":
             native_id = record.get("page_id")
+        elif record["record_type"] == "comment":
+            native_id = record.get("comment_id")
         else:
             continue
         if native_id is not None:

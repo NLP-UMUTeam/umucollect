@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from umucollect.normalize import PAYLOAD_ITEM_FILTERS
 
@@ -373,7 +374,13 @@ def extract_web_pages(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
     the file when there is a direct `contentUrl`). Photos of the authors are not downloaded
     (personal data, as the avatars of third parties in social networks)."""
     from umucollect.normalize.html import extract
-    from umucollect.normalize.web import images_of, main_images, main_object, saved_pages
+    from umucollect.normalize.web import (
+        images_of,
+        main_images,
+        main_object,
+        page_items,
+        saved_pages,
+    )
 
     for page, html in saved_pages(raw_payload):
         owner = page["page_id"]
@@ -389,6 +396,13 @@ def extract_web_pages(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
             for url in images_of(video.get("contentUrl")):  # some sites give it empty
                 yield MediaRef("web", "page", owner, "video", position, url)
                 break
+        # Images and gifs of every item (forum message), owned by it: "look at this" + its
+        # image. Their videos and embedded players are kept as links in the item, not
+        # downloaded (context/NOTICIAS.md).
+        for item in page_items(page, html, raw_payload):
+            for position, url in enumerate(item["images"], start=1):
+                role = "gif" if urlparse(url).path.lower().endswith(".gif") else "image"
+                yield MediaRef("web", "comment", item["comment_id"], role, position, url)
 
 
 PAYLOAD_EXTRACTORS: dict[str, Callable[[dict[str, Any]], Iterator[MediaRef]]] = {

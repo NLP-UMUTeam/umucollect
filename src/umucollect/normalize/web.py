@@ -26,10 +26,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
-from umucollect.connectors.web.discover import date_in_url
+from umucollect.connectors.web.crawler import page_id
+from umucollect.connectors.web.discover import continuation, date_in_url, same_page
 from umucollect.connectors.web.jsonld import types_of
-from umucollect.normalize.common import page_record, to_utc
-from umucollect.normalize.html import chosen, extract, wanted
+from umucollect.normalize.common import comment_record, page_record, to_utc
+from umucollect.normalize.html import chosen, extract, extract_items, wanted
 
 # Schema.org types that describe the site or the page's frame, not its content: the main object
 # of a page is the first JSON-LD object of another type.
@@ -195,6 +196,7 @@ def normalize_page(page: dict[str, Any], html: str, payload: dict[str, Any]) -> 
     main = main_object(parts["jsonld"], [url, page.get("final_url"), meta.get("canonical")])
     main = main or {}
     types = list(dict.fromkeys(t for obj in parts["jsonld"] for t in types_of(obj)))
+    first_page, page_number = continuation(url, options.get("page_params"))
     return page_record(
         page_id=page.get("page_id"),
         url=url,
@@ -210,6 +212,9 @@ def normalize_page(page: dict[str, Any], html: str, payload: dict[str, Any]) -> 
             page.get("section"),
         ),
         url_section=page.get("section"),
+        redirected=not same_page(url, page.get("final_url")),
+        part_of=first_page if page_number > 1 else None,
+        page_number=page_number if page_number > 1 else None,
         depth=page.get("depth"),
         found_via=page.get("found_via"),
         http_status=page.get("http_status"),
@@ -243,6 +248,62 @@ def normalize_page(page: dict[str, Any], html: str, payload: dict[str, Any]) -> 
     )
 
 
+def page_items(page: dict[str, Any], html: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items of a page (`extract.items` of the YAML: forum messages...), each with its
+    `comment_id` (`<site>_<item id>`); none for a page served from another URL (a notice)."""
+    options = payload.get("options") or {}
+    items = (options.get("extract") or {}).get("items")
+    if not items or not same_page(page["url"], page.get("final_url")):
+        return []
+    site = payload.get("site") or "web"
+    found = extract_items(html, page.get("final_url") or page["url"], items, page.get("fetched_at"))
+    for item in found:
+        item["comment_id"] = f"{site}_{item['id'] or page.get('page_id')}_{item['position']}"
+        if item["id"]:
+            item["comment_id"] = f"{site}_{item['id']}"
+    return found
+
+
+def item_record(item: dict[str, Any], page: dict[str, Any], payload: dict[str, Any]) -> dict:
+    """A `comment` record from an item of a page: in the thread (`post_id` = page_id of its first
+    page), with its author, date, text without quotes and, if it quotes another item, whom it
+    answers (`parent_comment_id`, `reply_to_handle`)."""
+    site = payload.get("site") or "web"
+    params = (payload.get("options") or {}).get("page_params")
+    first_page, page_number = continuation(page["url"], params)
+    quoted = next((quote for quote in item["quotes"] if quote.get("author") or quote.get("id")), {})
+    parent = f"{site}_{quoted['id']}" if quoted.get("id") else None
+    return comment_record(
+        "web",
+        comment_id=item["comment_id"],
+        post_id=page_id(site, first_page),
+        post_url=first_page,
+        parent_comment_id=parent,
+        depth=1 if parent else 0,
+        url=f"{page['url']}#{item['id']}" if item["id"] else page["url"],
+        author_handle=item["author"],
+        created_at=item["date"],
+        text_raw=item["text"],
+        reply_to_handle=quoted.get("author"),
+        extra={
+            "site": site,
+            "page_id": page.get("page_id"),
+            "page_number": page_number,
+            "position": item["position"],
+            "date_text": item["date_text"],
+            "quotes": item["quotes"],
+            "videos": item["videos"],
+            "embeds": item["embeds"],
+            "links": item["links"],
+        },
+    )
+
+
 def normalize_site_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """A `page` record for every downloaded page of one raw payload of the crawler."""
-    return [normalize_page(page, html, payload) for page, html in saved_pages(payload)]
+    """A `page` record for every downloaded page of one raw payload of the crawler, and a
+    `comment` record for every item of it (`extract.items`: forum messages...)."""
+    records = []
+    for page, html in saved_pages(payload):
+        records.append(normalize_page(page, html, payload))
+        records.extend(item_record(item, page, payload) for item in page_items(page, html, payload))
+    return records

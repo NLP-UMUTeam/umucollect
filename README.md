@@ -351,10 +351,22 @@ sites:
     start_urls: [/foro/, /foro/forumdisplay.php?f=2]   # downloaded again on every run
     since_days: 0
     exclude_urls: ["/member\\.php"]             # regular expressions (also include_urls)
+    follow_pages: 5                            # next pages of each thread (same URL, page=N)
     extract:
       selectors:                               # own parts, by name, with CSS selectors
-        mensajes: 'div[id^="post_message_"]'
-        autores: {css: 'div[id^="postmenu_"] > a', attr: href}
+        title_bar: 'div.navbar'
+      items:                                   # repeated blocks: every message, a comment record
+        selector: div.postbit_wrapper
+        id: {attr: id, pattern: '(\d+)'}
+        author: 'div[id^="postmenu_"] > a'
+        date: span.postdate                    # "Ayer 20:19" (dateparser, date_languages)
+        text: 'div[id^="post_message_"]'
+        quote: div.quote                       # quoted messages, kept apart (whom it answers)
+        quote_author: b
+        quote_id: {css: 'a[href*="showthread.php?p="]', attr: href, pattern: 'p=(\d+)'}
+        exclude_media: img.inlineimg           # emoticons
+        date_languages: [es]
+        timezone: Europe/Madrid
 ```
 
 Every site is a source `<id>_web` (`kind: web`) and goes through the same steps as the networks:
@@ -372,7 +384,23 @@ Every site is a source `<id>_web` (`kind: web`) and goes through the same steps 
    `og:image` unless the page says it is the site itself, `og:type: website`), not logos or menus;
    videos only if `media.types.videos` is on.
 3. **normalize**: a `page` record per downloaded page, from the saved HTML and the YAML of now: a
-   change of `extract:` takes effect by normalizing again, without downloading anything.
+   change of `extract:` takes effect by normalizing again, without downloading anything. With
+   `extract.items`, every repeated block of a page (the messages of a forum thread) is also a
+   `comment` record of the thread (`post_id` = its first page): author, date, text without the
+   quotes of other messages, whom it answers (the first quote), and its own images and gifs
+   (media step, `owner_type: comment`; not the ones in `exclude_media`, e.g. emoticons, nor those
+   of the quotes). Their videos and embedded players are kept as links, not downloaded.
+
+Highlighted boxes (`highlights:` of a site: a name and the CSS selector of the links of a box,
+e.g. the trending threads of a forum or the most read news of a newspaper): every time a
+downloaded page has the box, its links are kept with their position in the table
+`web_highlights` (one row per run), and they are downloaded before the other pending URLs.
+
+Next pages of the same item (a forum thread): a link that is the same URL changing only one of
+`page_params` (`page`, `pagina`, `p` by default) or ending in `/page/N/` keeps the depth of its
+first page, up to `follow_pages` pages (default 1: only the first). Every page has `part_of` (its
+first page) and `page_number`. Pages served from another URL (e.g. a "registered users only"
+notice) are marked `redirected` and give no items.
 
 | Part of the HTML (`extract`) | What |
 |---|---|

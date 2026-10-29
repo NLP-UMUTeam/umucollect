@@ -315,6 +315,11 @@ def page_record(**fields: Any) -> dict[str, Any]:
         "url": None,
         "final_url": None,
         "canonical_url": None,
+        # Served from another URL (e.g. a "registered users only" notice instead of a thread).
+        "redirected": None,
+        # Pages of the same item (a forum thread): its first page and this page's number.
+        "part_of": None,
+        "page_number": None,
         "site": None,
         "site_name": None,
         "section": None,

@@ -47,4 +47,3 @@ def types_of(obj: dict[str, Any]) -> list[str]:
     values = value if isinstance(value, list) else [value]
     # "https://schema.org/NewsArticle" and "schema:NewsArticle" are NewsArticle too.
     return [re.split(r"[/:]", str(v))[-1] for v in values if v]
-

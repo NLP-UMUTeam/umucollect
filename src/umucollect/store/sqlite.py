@@ -9,6 +9,7 @@ Tables:
   (followers, likes, views...). This is the history across collection runs.
 - web_urls: URLs of the websites of `sites:` and their state: pending, downloaded, failed
   (retried in later runs), not_html, other_language or excluded (connectors/web/crawler.py).
+- web_highlights: links of the highlighted boxes of a site (e.g. trending threads), per run.
 - media: one row per downloaded file (or failed/skipped download), linked to its owner
   (account, post or comment) and to its path under {base}/media/.
 
@@ -188,6 +189,20 @@ OTHER_SCHEMA = [
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_web_urls_site_status ON web_urls(site, status)
+    """,
+    # Links of the highlighted boxes of a site (`highlights:` in the YAML, e.g. the trending
+    # threads of a forum), one row per run in which a link was in a box, with its position.
+    """
+    CREATE TABLE IF NOT EXISTS web_highlights (
+        site TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        rank INTEGER,
+        seen_at TEXT NOT NULL,
+        found_on TEXT,
+        PRIMARY KEY (site, name, url, run_id)
+    )
     """,
 ]
 
@@ -436,13 +451,33 @@ class SQLiteStore:
                 """
                 SELECT url, section, status, attempts, depth, found_via FROM web_urls
                 WHERE site = ? AND (status = 'pending' OR (status = 'failed' AND attempts < ?))
-                ORDER BY status = 'failed', COALESCE(depth, 1), lastmod IS NULL, lastmod DESC,
-                    found_at, rowid
+                ORDER BY status = 'failed',
+                    NOT EXISTS (SELECT 1 FROM web_highlights h
+                                WHERE h.site = web_urls.site AND h.url = web_urls.url),
+                    COALESCE(depth, 1), lastmod IS NULL, lastmod DESC, found_at, rowid
                 LIMIT ?
                 """,
                 (site, WEB_MAX_ATTEMPTS, limit),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def web_add_highlights(
+        self, site: str, name: str, urls: list[str], run_id: str, found_on: str
+    ) -> None:
+        """The links of a highlighted box seen in this run, in order (rank 1, 2...)."""
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO web_highlights
+                    (site, name, url, run_id, rank, seen_at, found_on)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (site, name, url, run_id, rank, now, found_on)
+                    for rank, url in enumerate(urls, 1)
+                ],
+            )
 
     def web_mark_url(
         self,

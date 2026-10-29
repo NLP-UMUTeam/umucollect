@@ -89,14 +89,36 @@ sites:
     name: ForoCoches                 # showthread.php?t=...), they are crawled too
     url: https://forocoches.com
     category: forum
+    start_urls:                      # downloaded again on every run, to see their new threads
+      - /foro/                       # the home page (featured threads)
+      - /foro/forumdisplay.php?f=2   # a subforum (General)
     since_days: 0                    # threads are not dated in their URL: no date limit
-    exclude_urls: ["/member\\.php", "/search\\.php", "/private\\.php"]   # profiles, searches
+    max_pages: 150                   # threads take up to `follow_pages` pages each
+    follow_pages: 5                  # next pages of each thread (showthread.php?t=1&page=2...)
+    highlights:                                # boxes of highlighted threads, kept run by run
+      tendencias: '#sidebar p.ellipse > a[href*="showthread.php?t="]'   # "Trending" (home page)
+    exclude_urls:
+      - "/member\\.php"              # profiles
+      - "/search\\.php"              # searches
+      - "/private\\.php"
+      - "showthread\\.php\\?p="        # a single message: a copy of a thread page
+      - "forumdisplay\\.php\\?.*page=" # older pages of the subforum lists
     extract:
-      selectors:                     # own parts of its pages, by name, with CSS selectors
-        mensajes: 'div[id^="post_message_"]'                       # the text of every message
-        autores: 'div[id^="postmenu_"] > a[href^="member.php"]'    # who wrote each one
-        # perfiles: {css: 'div[id^="postmenu_"] > a', attr: href}  # an attribute
-        # primero: {css: '#post_message_1', html: true}            # its HTML
+      items:                         # every message of a thread: a `comment` record of it
+        selector: div.postbit_wrapper
+        id: {attr: id, pattern: '(\d+)'}                 # post521248235 -> 521248235
+        author: 'div[id^="postmenu_"] > a'
+        date: span.postdate                              # "Hoy 02:38", "29-oct-2026 14:11"
+        text: 'div[id^="post_message_"]'
+        quote: div.quote                                 # quoted messages, kept apart
+        quote_author: b
+        quote_id: {css: 'a[href*="showthread.php?p="]', attr: href, pattern: 'p=(\d+)'}
+        exclude_media: img.inlineimg                     # the forum's emoticons
+        date_languages: [es]
+        timezone: Europe/Madrid
+      # selectors:                   # own parts of its pages, by name, with CSS selectors
+      #   barra: {css: 'div.navbar', html: true}         # its HTML
+      #   perfiles: {css: 'div[id^="postmenu_"] > a', attr: href}   # an attribute
 
   - id: kiwilimon                    # recipes: its home page builds its links with JavaScript,
     name: Kiwilimón                  # so its sitemaps are read too

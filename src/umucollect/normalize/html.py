@@ -238,3 +238,132 @@ def chosen(parts: dict[str, Any], include: list[str] | None, exclude: list[str] 
         and wanted(name, include, exclude)
         and not (name == "selectors" and not parts[name])
     }
+
+
+# --- Items: repeated blocks that are records of their own (forum messages...) ------------------
+
+
+def _value(element: Any, rule: Any) -> str | None:
+    """A value inside an item (config ValueRule, or a CSS string for the text of an element)."""
+    import re
+
+    if rule is None:
+        return None
+    rule = {"css": rule} if isinstance(rule, str) else dict(rule)
+    target = element
+    if rule.get("css"):
+        found = element.cssselect(rule["css"])
+        if not found:
+            return None
+        target = found[0]
+    if rule.get("attr"):
+        value = target.get(rule["attr"])
+    else:
+        value = " ".join(target.text_content().split())
+    if value and rule.get("pattern"):
+        match = re.search(rule["pattern"], value)
+        value = match.group(1) if match and match.groups() else (match.group(0) if match else None)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def parse_date(text: str | None, languages: list[str], timezone: str | None, base: Any) -> Any:
+    """A date as a website writes it ("Ayer 20:19", "29-oct-2026 14:11"), in UTC ISO 8601;
+    relative ones ("Hoy", "Ayer") from `base` (when the page was downloaded)."""
+    if not text:
+        return None
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import dateparser
+
+    settings: dict[str, Any] = {"RETURN_AS_TIMEZONE_AWARE": True, "PREFER_DATES_FROM": "past"}
+    zone = ZoneInfo(timezone) if timezone else UTC
+    settings["TIMEZONE"] = timezone or "UTC"
+    if base is not None:
+        base = datetime.fromisoformat(base) if isinstance(base, str) else base
+        base = base if base.tzinfo else base.replace(tzinfo=UTC)
+        settings["RELATIVE_BASE"] = base.astimezone(zone).replace(tzinfo=None)
+    parsed = dateparser.parse(
+        " ".join(text.split()), languages=languages or None, settings=settings
+    )
+    return parsed.astimezone(UTC).isoformat() if parsed else None
+
+
+def _lines(element: Any) -> str | None:
+    """Text of an element, keeping its line breaks (<br>, blocks) and collapsing spaces."""
+    for br in element.iter("br"):
+        br.tail = "\n" + (br.tail or "")
+    lines = (" ".join(line.split()) for line in element.text_content().splitlines())
+    return "\n".join(line for line in lines if line) or None
+
+
+def extract_items(html: str, url: str, items: dict[str, Any], fetched_at: Any = None) -> list:
+    """The items of a page (`extract.items` of the YAML), in order: id, author, date (written and
+    parsed), text without the quotes of other items, the quotes (author, id, text) and the media
+    of the item (images and gifs, videos, embedded players and links), without what
+    `exclude_media` says is not content (e.g. emoticons) nor what is inside a quote."""
+    import copy
+
+    import lxml.html
+    from lxml import etree
+
+    try:
+        root = lxml.html.document_fromstring(html or "<html></html>")
+    except (etree.ParserError, ValueError):
+        return []
+    base_match = root.find(".//base")
+    base_url = urljoin(url, base_match.get("href")) if base_match is not None else url
+    result = []
+    for position, container in enumerate(root.cssselect(items["selector"]), start=1):
+        body = container
+        if items.get("text"):
+            found = container.cssselect(items["text"])
+            if not found:
+                continue
+            body = found[0]
+        body = copy.deepcopy(body)
+        quotes = []
+        for quote in body.cssselect(items["quote"]) if items.get("quote") else []:
+            quotes.append(
+                {
+                    "author": _value(quote, items.get("quote_author")),
+                    "id": _value(quote, items.get("quote_id")),
+                    "text": _lines(copy.deepcopy(quote)),
+                }
+            )
+        for quote in body.cssselect(items["quote"]) if items.get("quote") else []:
+            if quote.getparent() is not None:
+                quote.drop_tree()
+        excluded = (
+            set(body.cssselect(items["exclude_media"])) if items.get("exclude_media") else set()
+        )
+
+        def urls(tag: str, attrs: tuple[str, ...], body=body, excluded=excluded) -> list[str]:
+            found = []
+            for element in body.iter(tag):
+                if element in excluded:
+                    continue
+                value = next((element.get(a) for a in attrs if element.get(a)), None)
+                if value and not value.startswith("data:"):
+                    found.append(urljoin(base_url, value.strip()))
+            return list(dict.fromkeys(found))
+
+        date_text = _value(container, items.get("date"))
+        result.append(
+            {
+                "id": _value(container, items.get("id") or {"attr": "id"}),
+                "position": position,
+                "author": _value(container, items.get("author")),
+                "date_text": date_text,
+                "date": parse_date(
+                    date_text, items.get("date_languages") or [], items.get("timezone"), fetched_at
+                ),
+                "quotes": quotes,
+                "images": urls("img", ("src", "data-src")),
+                "videos": urls("video", ("src",)) + urls("source", ("src",)),
+                "embeds": urls("iframe", ("src", "data-src")),
+                "links": urls("a", ("href",)),
+                "text": _lines(body),
+            }
+        )
+    return result

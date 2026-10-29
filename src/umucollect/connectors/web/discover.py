@@ -247,3 +247,53 @@ def from_sitemaps(
                 _, child_entries = parse_sitemap(sitemap_text(child_page))
                 entries.extend({**entry, "found_via": child["url"]} for entry in child_entries)
     return entries, read
+
+
+# --- Pages of the same item (pagination) and redirections ------------------------------------
+
+PATH_PAGE = re.compile(r"^(.*?)/page/(\d+)/?$")
+
+
+def continuation(url: str, params: list[str] | None) -> tuple[str, int]:
+    """(first page, page number) of a URL: the same URL without its page number, which is the
+    value of one of `params` in the query (showthread.php?t=1&page=3 -> showthread.php?t=1, 3)
+    or a /page/N/ at the end of the path; (url, 1) if it has none."""
+    parts = urlparse(url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    for key, value in query:
+        if key in (params or []) and value.isdigit():
+            rest = urlencode([(k, v) for k, v in query if k != key])
+            return urlunparse(parts._replace(query=rest)), int(value)
+    match = PATH_PAGE.match(parts.path)
+    if match:
+        return urlunparse(parts._replace(path=match.group(1) or "/")), int(match.group(2))
+    return url, 1
+
+
+def same_page(url: str | None, final_url: str | None) -> bool:
+    """Whether a page was served at the URL asked for (not redirected elsewhere, e.g. to a login
+    notice); http/https and a final slash do not count."""
+    if not url or not final_url:
+        return True
+    return url.rstrip("/").split("://", 1)[-1] == final_url.rstrip("/").split("://", 1)[-1]
+
+
+def highlighted_links(html: str, page_url: str, css: str) -> list[str]:
+    """The links of a highlighted box of a page (`highlights:` in the YAML), in order and without
+    repeats: each element found by `css` is a link, or holds one."""
+    import lxml.html
+    from lxml import etree
+
+    try:
+        root = lxml.html.document_fromstring(html or "<html></html>")
+    except (etree.ParserError, ValueError):
+        return []
+    base = root.find(".//base")
+    base_url = urljoin(page_url, base.get("href")) if base is not None else page_url
+    urls = []
+    for element in root.cssselect(css):
+        link = element if element.get("href") else next(iter(element.cssselect("a[href]")), None)
+        url = clean_url(link.get("href"), base_url) if link is not None else None
+        if url:
+            urls.append(url)
+    return list(dict.fromkeys(urls))
