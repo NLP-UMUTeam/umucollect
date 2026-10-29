@@ -6,7 +6,11 @@ YAML (`extract:`) in `extracted` (context/NOTICIAS.md, section 6).
 
 - `page_type`: what the page says it is: the Schema.org type of its main JSON-LD object
   (NewsArticle, Recipe, DiscussionForumPosting...), else its og:type; None if it says nothing.
-- `section`: first part of the URL path (abc.es/economia/... -> economia).
+- `section`: the section the page says it belongs to: `articleSection` of its main JSON-LD
+  object, else the last step of its breadcrumb (BreadcrumbList) before the page itself, else the
+  first part of the URL path (abc.es/economia/... -> economia), which is also kept apart in
+  `url_section`. E.g. a forum thread (`showthread.php?t=...`, no section in its URL) says its
+  subforum: "General".
 - `title`, `description`, `created_at` (publication date), `authors`, `image`...: from the main
   JSON-LD object, the og:* tags or the <meta> tags, the first one that gives it.
 
@@ -138,6 +142,36 @@ def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def breadcrumb_section(objects: list[dict[str, Any]], urls: list[str | None]) -> str | None:
+    """Name of the last step of the page's breadcrumb (JSON-LD BreadcrumbList) that is not the
+    page itself: Inicio > España > Madrid > (this page) -> Madrid."""
+    own = {url.rstrip("/") for url in urls if url}
+    for obj in objects:
+        if "BreadcrumbList" not in types_of(obj):
+            continue
+        steps = obj.get("itemListElement") or []
+        steps = sorted(
+            (step for step in steps if isinstance(step, dict)),
+            key=lambda step: step.get("position") or 0,
+        )
+        for step in reversed(steps):
+            item = step.get("item")
+            url = item.get("@id") or item.get("url") if isinstance(item, dict) else item
+            name = step.get("name") or (item.get("name") if isinstance(item, dict) else None)
+            if isinstance(url, str) and url.rstrip("/") in own:
+                continue
+            if _text(name):
+                return _text(name)
+    return None
+
+
+def _section(value: Any) -> str | None:
+    """articleSection: a string or a list (the first one)."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return _text(value)
+
+
 def _first(*values: Any) -> Any:
     for value in values:
         if value not in (None, "", [], {}):
@@ -168,7 +202,14 @@ def normalize_page(page: dict[str, Any], html: str, payload: dict[str, Any]) -> 
         canonical_url=meta.get("canonical") or og.get("url"),
         site=payload.get("site"),
         site_name=payload.get("site_name"),
-        section=page.get("section"),
+        section=_first(
+            _section(main.get("articleSection")),
+            breadcrumb_section(
+                parts["jsonld"], [url, page.get("final_url"), meta.get("canonical")]
+            ),
+            page.get("section"),
+        ),
+        url_section=page.get("section"),
         depth=page.get("depth"),
         found_via=page.get("found_via"),
         http_status=page.get("http_status"),

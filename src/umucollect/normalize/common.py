@@ -318,6 +318,7 @@ def page_record(**fields: Any) -> dict[str, Any]:
         "site": None,
         "site_name": None,
         "section": None,
+        "url_section": None,
         "depth": None,
         "found_via": None,
         "http_status": None,

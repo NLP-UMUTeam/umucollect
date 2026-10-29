@@ -821,3 +821,38 @@ def test_stats_of_websites(tmp_path):
     print_stats(result, console)
     text = console.export_text()
     assert "Websites" in text and "Pages by type" in text and "Accounts" not in text
+
+
+def test_section_is_what_the_page_says():
+    """articleSection of the main object, else the breadcrumb, else the first part of the URL
+    (kept in url_section). A forum thread has no section in its URL but says its subforum."""
+    from umucollect.normalize.web import normalize_page
+
+    def section(url, *objects):
+        info = {"url": url, "page_id": "x_1", "section": "foro", "status": "downloaded"}
+        record = normalize_page(info, page(*objects), {"site": "x", "options": {}})
+        return record["section"], record["url_section"]
+
+    thread = {"@type": "DiscussionForumPosting", "articleSection": "General", "headline": "Hilo"}
+    assert section("https://foro.es/foro/showthread.php?t=1", thread) == ("General", "foro")
+    breadcrumb = {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Madrid",
+                "item": "https://s.es/espana/madrid/",
+            },
+            {"@type": "ListItem", "position": 1, "name": "España", "item": "https://s.es/espana/"},
+            {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Esta noticia",
+                "item": "https://s.es/espana/madrid/n-1",
+            },
+        ],
+    }
+    news = {"@type": "NewsArticle", "headline": "N"}
+    assert section("https://s.es/espana/madrid/n-1", breadcrumb, news) == ("Madrid", "foro")
+    assert section("https://s.es/foro/listado", news) == ("foro", "foro")  # nothing said: URL
