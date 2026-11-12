@@ -29,12 +29,19 @@ class ProjectConfig(BaseModel):
 
 
 class PathConfig(BaseModel):
+    """Folders of a project. `rrss` holds what is collected from social networks (database, raw,
+    normalized, media, manifests, stats, exports) and `news` the pages of the project's news;
+    `logs/` stays in `base`. By default `rrss` is `base` itself: the layout of every project
+    before the rrss/ + news/ parts."""
+
     base: str = "."
+    rrss: str = "{base}"
+    news: str = "{base}/news"
 
 
 class DatabaseStorageConfig(BaseModel):
     backend: Literal["sqlite"] = "sqlite"
-    path: str = "{base}/db.sqlite"
+    path: str = "{rrss}/db.sqlite"
 
 
 class FileStorageConfig(BaseModel):
@@ -45,11 +52,11 @@ class FileStorageConfig(BaseModel):
 
 class StorageConfig(BaseModel):
     database: DatabaseStorageConfig = Field(default_factory=DatabaseStorageConfig)
-    raw: FileStorageConfig = Field(default_factory=lambda: FileStorageConfig(path="{base}/raw"))
+    raw: FileStorageConfig = Field(default_factory=lambda: FileStorageConfig(path="{rrss}/raw"))
     normalized: FileStorageConfig = Field(
-        default_factory=lambda: FileStorageConfig(path="{base}/normalized")
+        default_factory=lambda: FileStorageConfig(path="{rrss}/normalized")
     )
-    media: FileStorageConfig = Field(default_factory=lambda: FileStorageConfig(path="{base}/media"))
+    media: FileStorageConfig = Field(default_factory=lambda: FileStorageConfig(path="{rrss}/media"))
 
 
 class MediaTypesConfig(BaseModel):

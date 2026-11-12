@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import ExportConfig, ExportFilters, UMUCollectProjectConfig
 from umucollect.exporters import write_csv, write_jsonl
 from umucollect.interactions import (
@@ -222,19 +223,18 @@ def load_rows(
 
 
 def _output_path(config: UMUCollectProjectConfig, export: ExportConfig, run_id: str) -> Path:
-    template = export.path or "{base}/exports/{id}_{run_id}." + export.format
-    return Path(
-        template.format(
-            base=config.paths.base,
-            id=export.id,
-            run_id=run_id,
-            date=datetime.now(UTC).strftime("%Y%m%d"),
-        )
+    template = export.path or "{rrss}/exports/{id}_{run_id}." + export.format
+    return format_path(
+        template,
+        config,
+        id=export.id,
+        run_id=run_id,
+        date=datetime.now(UTC).strftime("%Y%m%d"),
     )
 
 
 def _connect(config: UMUCollectProjectConfig) -> sqlite3.Connection:
-    path = Path(config.storage.database.path.format(base=config.paths.base))
+    path = format_path(config.storage.database.path, config)
     if not path.exists():
         raise ExportError(f"No database at {path}: run collect, normalize and index first")
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)

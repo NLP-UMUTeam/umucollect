@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.connectors.apify import (
     run_apify_actor_source,
@@ -46,7 +47,7 @@ def collect_source_raw(
         from umucollect.pipeline.runs import raw_source_dir
         from umucollect.store import SQLiteStore
 
-        store = SQLiteStore(Path(config.storage.database.path.format(base=config.paths.base)))
+        store = SQLiteStore(format_path(config.storage.database.path, config))
         store.init()
         # The HTML of every page goes next to the raw file of the run: raw/<source>/<run_id>/.
         html_dir = raw_source_dir(config, source) / run_id

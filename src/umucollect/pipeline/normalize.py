@@ -21,6 +21,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.io.json import read_json, write_jsonl
 from umucollect.media import extract_media_refs
@@ -40,7 +41,7 @@ RECORD_FILES = {
 
 
 def normalized_root(config: UMUCollectProjectConfig) -> Path:
-    return Path(config.storage.normalized.path.format(base=config.paths.base))
+    return format_path(config.storage.normalized.path, config)
 
 
 def list_platform_runs(config: UMUCollectProjectConfig, platform: str) -> list[str]:
@@ -106,7 +107,7 @@ def raw_only_sources(config: UMUCollectProjectConfig) -> list[SourceConfig]:
     """Sources that have raw data but are not in the YAML any more (renamed, or of a platform in
     `disabled_platforms`), rebuilt from their raw files so they can be normalized again."""
     known = {source.id for source in config.sources}
-    root = Path(config.storage.raw.path.format(base=config.paths.base))
+    root = format_path(config.storage.raw.path, config)
     sources = []
     for folder in sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []:
         if folder.name in known:

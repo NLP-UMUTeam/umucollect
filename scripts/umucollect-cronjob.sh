@@ -18,8 +18,8 @@
 # - A lock file prevents overlapping runs for the same project: a run waits (up to 2 hours)
 #   for the previous one to finish, e.g. when two schedules start at the same time.
 # - After the run, `umucollect stats` writes a summary of the project to the log and to
-#   <paths.base>/stats/ (stats.txt, stats.json, stats.csv), overwritten every run so a web page
-#   can link to it.
+#   <paths.rrss>/stats/ (stats.txt, stats.json, stats.csv; paths.rrss is paths.base unless the
+#   YAML says otherwise), overwritten every run so a web page can link to it.
 # - The script exits with the same status code as `umucollect run`.
 
 set -euo pipefail
@@ -50,13 +50,18 @@ fi
 # Run from the repository root so relative paths and .env resolution are stable.
 cd "$REPO_DIR"
 
-BASE="$("$VENV/bin/python" -c '
+# paths.base (logs/ and the lock) and paths.rrss (stats/; the same folder unless the YAML says so).
+PATHS="$("$VENV/bin/python" -c '
 import sys
 from umucollect.config.loader import load_project_config
+from umucollect.config.paths import rrss_dir
 
 config = load_project_config(sys.argv[1])
 print(config.paths.base)
+print(rrss_dir(config))
 ' "$CONFIG")"
+BASE="${PATHS%%$'\n'*}"
+RRSS="${PATHS#*$'\n'}"
 
 LOG_DIR="$BASE/logs"
 mkdir -p "$LOG_DIR"
@@ -69,7 +74,7 @@ if ! flock -w 7200 9; then
   exit 0
 fi
 
-STATS_DIR="$BASE/stats"
+STATS_DIR="$RRSS/stats"
 mkdir -p "$STATS_DIR"
 
 # Write `umucollect stats` in a format to a file, replacing it only if it succeeds, so a web page
@@ -98,7 +103,7 @@ status=0
   echo
 
   # Summary of the project after this run: totals, new items, coverage, cost and last run.
-  # Written to the log and, overwritten every run, to <base>/stats/ (stats.txt, .json, .csv).
+  # Written to the log and, overwritten every run, to <rrss>/stats/ (stats.txt, .json, .csv).
   if write_stats table "$STATS_DIR/stats.txt"; then
     cat "$STATS_DIR/stats.txt"
   else

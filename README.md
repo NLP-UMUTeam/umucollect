@@ -84,7 +84,7 @@ unexpected error in any other step stops the run. Each step can also be run on i
 | `umucollect index <yaml>` | Loads the normalized records into SQLite. `--platform` and `--run` restrict it. |
 | `umucollect export <yaml>` | Writes the `exports:` of the YAML to CSV or JSON Lines (optional pipeline step `export`). |
 
-Every `run` writes a manifest, `{base}/manifests/<run_id>.json`, whatever its outcome: steps,
+Every `run` writes a manifest, `{rrss}/manifests/<run_id>.json`, whatever its outcome: steps,
 durations, problems and, per source, what was collected and its Apify cost.
 
 ## Statistics
@@ -132,14 +132,15 @@ exports:
       accounts: [bilbaobbklive]      # account handle, or author of posts/comments (site of pages)
       since: 7d                      # collected since: yesterday, today, 7d or a date
       published_since: 2026-09-01    # published since (posts, comments and pages)
-    path: "{base}/exports/{id}_{date}.csv"   # {base}, {id}, {run_id}, {date}
+    path: "{base}/exports/{id}_{date}.csv"   # {base}, {rrss}, {news}, {id}, {run_id}, {date}
 ```
 
 - `fields` are dotted paths into each record (`metrics.likes`, `extra.isPinned`, `media_refs.0`).
   Without `fields`, JSON Lines gets the whole record and CSV the main columns of the table.
 - Records also carry `first_seen_at`, `last_seen_at` and `seen_count`. In CSV, lists and dicts are
   written as JSON and missing values as empty cells (a real 0 stays 0).
-- Default path: `{base}/exports/{id}_{run_id}.<format>`. Exports only read the database.
+- Default path: `{rrss}/exports/{id}_{run_id}.<format>` (`{rrss}` is `paths.base` unless
+  `paths.rrss` says otherwise). Exports only read the database.
 
 Ad-hoc exports, without touching the YAML:
 
@@ -180,7 +181,7 @@ must have the same schedule as the source it takes its input from (checked by `v
 `scripts/umucollect-cronjob.sh <project.yaml> [--schedule <name>]` (formerly
 `daily_collect.sh`) runs `umucollect run` with the
 repo's `.venv` and `.env`, writes a dated log to `<paths.base>/logs/` ending with the
-`umucollect stats` summary, also saves that summary to `<paths.base>/stats/` (`stats.txt`,
+`umucollect stats` summary, also saves that summary to `<paths.rrss>/stats/` (`stats.txt`,
 `stats.json`, `stats.csv`, overwritten every run, so a web page can link to the folder), waits
 (up to 2 hours) if another run of the same project is in progress, and returns the exit code of
 `run`. Errors before the log starts go to `<paths.base>/logs/cron.log`.
@@ -445,21 +446,33 @@ Normalization and media extraction depend on the Actor's output format. Supporte
 ## Storage layout
 
 ```text
-{base}/raw/<source_id>/<run_id>.json                  raw response of each source and run
-{base}/normalized/<platform>/<run_id>/accounts.jsonl  normalized records, one folder per platform
-{base}/normalized/<platform>/<run_id>/posts.jsonl
-{base}/normalized/<platform>/<run_id>/comments.jsonl
-{base}/raw/<site>_web/<run_id>.json                   websites: index of the run (one entry per page)
-{base}/raw/<site>_web/<run_id>/<page_id>.html.gz      websites: the whole HTML of every page
-{base}/normalized/web/<run_id>/pages.jsonl            websites: one record per downloaded page
+{rrss}/raw/<source_id>/<run_id>.json                  raw response of each source and run
+{rrss}/normalized/<platform>/<run_id>/accounts.jsonl  normalized records, one folder per platform
+{rrss}/normalized/<platform>/<run_id>/posts.jsonl
+{rrss}/normalized/<platform>/<run_id>/comments.jsonl
+{rrss}/raw/<site>_web/<run_id>.json                   websites: index of the run (one entry per page)
+{rrss}/raw/<site>_web/<run_id>/<page_id>.html.gz      websites: the whole HTML of every page
+{rrss}/normalized/web/<run_id>/pages.jsonl            websites: one record per downloaded page
 {media}/<platform>/<account|post|page>/<id>/...       downloaded files ({media} = storage.media.path)
-{base}/db.sqlite                                      project database
-{base}/manifests/<run_id>.json                        what each run did, its problems and its cost
+{rrss}/db.sqlite                                      project database
+{rrss}/manifests/<run_id>.json                        what each run did, its problems and its cost
 {base}/logs/
 ```
 
+`{rrss}` is `paths.rrss`, the folder of what is collected from social networks; by default it is
+`paths.base` itself. With `rrss: "{base}/rrss"` everything above except `logs/` goes to
+`{base}/rrss/`, and `paths.news` (default `{base}/news`) holds the project's news:
+
+```yaml
+paths:
+  base: /data/umucollect-projects/los40
+  rrss: "{base}/rrss"        # database, raw, normalized, media, manifests, stats and exports
+  news: "{base}/news"        # the default
+```
+
 `storage.raw.path`, `storage.normalized.path`, `storage.database.path` and `storage.media.path`
-default to folders under `paths.base` and can each point somewhere else. A typical case is keeping
+default to folders under `paths.rrss` and can each point somewhere else (path templates can use
+`{base}`, `{rrss}` and `{news}`). A typical case is keeping
 the text data where an application needs it and sending the media, which grows much faster, to a
 bigger disk or to a network folder mounted on the server. Paths in the `media` table are relative
 to `storage.media.path`, so the media folder can be moved later by changing only the YAML.

@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import format_path, manifests_dir
 from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.io.json import read_json
 from umucollect.pipeline.collect import apify_runs, uses_apify
@@ -53,7 +54,7 @@ def parse_since(value: str | None, *, now: datetime | None = None) -> datetime:
 
 
 def _database_path(config: UMUCollectProjectConfig) -> Path:
-    return Path(config.storage.database.path.format(base=config.paths.base))
+    return format_path(config.storage.database.path, config)
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -546,7 +547,7 @@ def site_breakdown(
 
 
 def last_run(config: UMUCollectProjectConfig) -> dict[str, Any] | None:
-    folder = Path(config.paths.base) / "manifests"
+    folder = manifests_dir(config)
     manifests = sorted(folder.glob("*.json")) if folder.exists() else []
     if not manifests:
         return None

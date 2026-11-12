@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.credentials import CredentialError, CredentialResolver
 from umucollect.io.http import ipv4_session
@@ -23,7 +24,7 @@ def media_root_path(config: UMUCollectProjectConfig) -> Path:
     data and the database stay in the base. Paths in the `media` table are relative to it, so
     the folder can be moved later by changing only the YAML.
     """
-    return Path(config.storage.media.path.format(base=config.paths.base))
+    return format_path(config.storage.media.path, config)
 
 
 def _apify_token(config: UMUCollectProjectConfig, source: SourceConfig) -> str | None:
@@ -114,7 +115,7 @@ def download_all_media(
             f"in the project YAML to download files"
         )
 
-    store = SQLiteStore(Path(config.storage.database.path.format(base=config.paths.base)))
+    store = SQLiteStore(format_path(config.storage.database.path, config))
     store.init()
     media_root_path(config).mkdir(parents=True, exist_ok=True)
 

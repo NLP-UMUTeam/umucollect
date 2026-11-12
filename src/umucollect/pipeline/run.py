@@ -9,8 +9,9 @@ reported and the run goes on with the other sources and the next steps; the run 
 "finished with problems". An unexpected error in any other step stops the run, so data is never
 indexed half-way.
 
-Every run writes a manifest, `{base}/manifests/<run_id>.json`, whatever its outcome: steps,
-durations, problems, and per source what was collected and what it cost in Apify.
+Every run writes a manifest, `{rrss}/manifests/<run_id>.json` (`{rrss}` is `{base}` by default),
+whatever its outcome: steps, durations, problems, and per source what was collected and what it
+cost in Apify.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import manifests_dir
 from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.export import run_exports
 from umucollect.io.json import read_json, write_json
@@ -173,7 +175,7 @@ STEPS: dict[str, Callable[[UMUCollectProjectConfig, str], StepResult]] = {
 
 
 def manifest_path(config: UMUCollectProjectConfig, run_id: str) -> Path:
-    return Path(config.paths.base) / "manifests" / f"{run_id}.json"
+    return manifests_dir(config) / f"{run_id}.json"
 
 
 def run_pipeline(
