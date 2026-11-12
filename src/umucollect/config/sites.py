@@ -6,6 +6,8 @@ following their links, the second kind of source next to social networks (`kind:
       discovery: [links]               # links: follow the links of the site; add `sitemap` to
                                        # also read its sitemaps (context/NOTICIAS.md, section 6)
       max_depth: 1                     # link levels followed from the start pages
+      download: all                    # all | links: only the pages whose links are followed;
+                                       # the last level is listed (URL + link text) for `news:`
       max_pages: 50                    # pages downloaded per run and site
       max_new_urls: 500                # new URLs registered per run and site
       delay: 1.0                       # seconds between requests to the same site
@@ -25,6 +27,8 @@ following their links, the second kind of source next to social networks (`kind:
         include_urls: ["-nt\\.html$"]  # optional: regular expressions the URL must match
         exclude_urls: ["/buscar"]      # optional: regular expressions to leave out
         sitemaps: [https://www.abc.es/sitemap.xml]   # optional; else found in robots.txt
+        feeds: [/rss/2.0/portada/]     # optional, with discovery: [links, rss]; else the feeds
+                                       # its start pages announce
 
 Each site becomes one source `<site>_web` (platform `web`, backend `crawler`, `kind: web`), with
 the settings in its `options`; the crawler is in connectors/web/. No Apify: plain requests to
@@ -38,6 +42,7 @@ from typing import Any
 SITE_OPTIONS = (
     "discovery",
     "max_depth",
+    "download",
     "max_pages",
     "sections",
     "exclude_sections",
@@ -45,6 +50,7 @@ SITE_OPTIONS = (
     "include_urls",
     "exclude_urls",
     "sitemaps",
+    "feeds",
     "max_new_urls",
     "follow_pages",
     "page_params",

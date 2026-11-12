@@ -1039,3 +1039,155 @@ def test_highlighted_boxes_kept_by_run_and_downloaded_first(tmp_path):
         ("R1", "tendencias", 2, "/showthread.php?t=7"),
         ("R2", "tendencias", 1, "/showthread.php?t=7"),
     ]
+
+
+# --- Phase 1 for the news of the projects: link texts and `download: links` -----------------
+
+
+def test_link_texts_of_a_page():
+    from umucollect.connectors.web.discover import link_texts
+
+    html = (
+        '<html><body><a href="/a">  Sube   el <b>paro</b> </a><a href="/a">otra vez</a>'
+        '<a href="/b" title="Título de b"><img src="x.png"></a><a href="/c"></a>'
+        '<a href="/d?utm_source=x">D</a></body></html>'
+    )
+    assert link_texts(html, SITE + "/") == {
+        SITE + "/a": "Sube el paro",  # the first link with text wins
+        SITE + "/b": "Título de b",  # no text: its title
+        SITE + "/d": "D",  # the same clean URL as links_of
+    }
+
+
+def test_urls_keep_the_text_of_their_link(tmp_path):
+    pages = site_pages()
+    pages[f"{SITE}/"] = (200, page(body='<a href="/noticias/x-20261026.html">Sube el paro</a>'))
+    pages[f"{SITE}/noticias/x-20261026.html"] = (200, page(NEWS))
+    _, store, _ = crawl(tmp_path, site_source(), FakeSession(pages), html=False)
+    with store.connect() as connection:
+        row = connection.execute(
+            "SELECT link_text, status FROM web_urls WHERE url LIKE '%x-20261026%'"
+        ).fetchone()
+    assert dict(row) == {"link_text": "Sube el paro", "status": "downloaded"}
+
+
+def test_download_links_lists_the_last_level_without_downloading_it(tmp_path):
+    payload, store, _ = crawl(tmp_path, site_source(download="links"), html=False)
+
+    assert [p["url"].removeprefix(SITE) for p in payload["pages"]] == ["/"]  # only the start
+    assert len(payload["new_urls"]) == 7  # its links are registered...
+    with store.connect() as connection:
+        states = {r["status"] for r in connection.execute("SELECT status FROM web_urls WHERE depth = 1")}
+    assert states == {"listed"}  # ...as listed, not pending
+    assert store.web_pending_urls("sitio", 10, max_depth=1) == []
+
+    # URLs left pending by an older crawl (`download: all`) of the last level are listed too.
+    crawl(tmp_path / "old", site_source(max_pages=1), html=False)
+    _, store, _ = crawl(tmp_path / "old", site_source(download="links"), run_id="R2", html=False)
+    with store.connect() as connection:
+        left = connection.execute("SELECT COUNT(*) FROM web_urls WHERE status = 'pending'")
+        assert left.fetchone()[0] == 0
+
+    # max_depth 2: the pages of depth 1 are downloaded (their links are followed), depth 2 listed.
+    deep, store, _ = crawl(tmp_path / "deep", site_source(download="links", max_depth=2), html=False)
+    downloaded = [p["url"].removeprefix(SITE) for p in deep["pages"]]
+    assert "/seccion/" in downloaded and "/seccion/mas/" not in downloaded
+    with store.connect() as connection:
+        row = connection.execute(
+            "SELECT status, depth FROM web_urls WHERE url = ?", (SITE + "/seccion/mas/",)
+        ).fetchone()
+    assert dict(row) == {"status": "listed", "depth": 2}
+
+
+def test_old_database_gets_the_new_columns(tmp_path):
+    import sqlite3
+
+    from umucollect.store import SQLiteStore
+
+    path = tmp_path / "db.sqlite"
+    with sqlite3.connect(path) as connection:  # web_urls as it was before link_text and title
+        connection.execute(
+            "CREATE TABLE web_urls (url TEXT PRIMARY KEY, site TEXT NOT NULL, section TEXT, "
+            "found_at TEXT NOT NULL, found_run_id TEXT, found_via TEXT, depth INTEGER, "
+            "lastmod TEXT, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, "
+            "last_attempt_at TEXT, downloaded_at TEXT, download_run_id TEXT, "
+            "http_status INTEGER, error TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO web_urls (url, site, found_at, status) VALUES ('u', 's', 'now', 'downloaded')"
+        )
+    store = SQLiteStore(path)
+    store.init()
+    store.init()  # twice: nothing to add the second time
+    store.web_fill_texts([{"url": "u", "link_text": "Titular"}])
+    with store.connect() as connection:
+        row = connection.execute("SELECT status, link_text, title FROM web_urls").fetchone()
+    assert dict(row) == {"status": "downloaded", "link_text": "Titular", "title": None}
+
+
+def test_sitemap_headline_is_kept_as_title(tmp_path):
+    sitemap = (
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+        'xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"><url>'
+        f"<loc>{SITE}/noticias/bbk-20261026.html</loc><news:news><news:publication_date>"
+        "2026-10-26</news:publication_date><news:title>Cartel del BBK Live</news:title>"
+        "</news:news></url></urlset>"
+    )
+    pages = {
+        f"{SITE}/robots.txt": (200, f"Sitemap: {SITE}/news.xml"),
+        f"{SITE}/": (200, page()),
+        f"{SITE}/news.xml": (200, sitemap, "application/xml"),
+    }
+    source = site_source(discovery=["links", "sitemap"], download="links")
+    _, store, _ = crawl(tmp_path, source, FakeSession(pages), html=False)
+    with store.connect() as connection:
+        row = connection.execute("SELECT title, status FROM web_urls WHERE depth = 1").fetchone()
+    assert dict(row) == {"title": "Cartel del BBK Live", "status": "listed"}
+
+
+def test_rss_and_atom_feeds_give_urls_with_headline_and_date(tmp_path):
+    from umucollect.connectors.web.discover import feeds_of, parse_feed
+
+    rss = (
+        '<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0"><channel><title>Portada'
+        "</title><item><title>  Sube   el paro </title>"
+        f"<link>{SITE}/noticias/paro.html?utm_source=rss</link>"
+        "<pubDate>Thu, 12 Nov 2026 10:00:00 +0100</pubDate></item>"
+        f"<item><title>Fiscal\xeda</title><guid>{SITE}/noticias/fiscalia.html</guid></item>"
+        "</channel></rss>"
+    ).encode("latin-1")
+    atom = (
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Atom</title>'
+        f'<link rel="alternate" href="{SITE}/a/atom.html"/><updated>2026-11-12T09:00:00Z</updated>'
+        "</entry></feed>"
+    )
+    assert parse_feed(rss) == [
+        {"url": f"{SITE}/noticias/paro.html?utm_source=rss", "title": "Sube el paro",
+         "lastmod": "2026-11-12T10:00:00+01:00"},
+        {"url": f"{SITE}/noticias/fiscalia.html", "title": "Fiscalía", "lastmod": None},
+    ]
+    assert parse_feed(atom)[0]["url"] == f"{SITE}/a/atom.html"
+    assert parse_feed("not xml") == []
+    head = '<link rel="alternate" type="application/rss+xml" href="/rss/">'
+    assert feeds_of(f"<html><head>{head}</head></html>", SITE + "/") == [SITE + "/rss/"]
+
+    # discovery: [links, rss]: the feeds the start page announces, entries with their headline.
+    pages = {
+        f"{SITE}/robots.txt": (200, ""),
+        f"{SITE}/": (200, f"<html><head>{head}</head><body></body></html>"),
+        f"{SITE}/rss/": (200, rss, "application/rss+xml"),
+        "https://otro.es/rss": (200, rss, "application/rss+xml"),
+    }
+    source = site_source(discovery=["links", "rss"], download="links", since_days=0)
+    payload, store, session = crawl(tmp_path, source, FakeSession(pages), html=False)
+    assert payload["feeds"] == [SITE + "/rss/"]
+    with store.connect() as connection:
+        rows = dict(connection.execute("SELECT url, title FROM web_urls WHERE depth = 1"))
+    assert rows == {  # without tracking parameters
+        f"{SITE}/noticias/paro.html": "Sube el paro",
+        f"{SITE}/noticias/fiscalia.html": "Fiscalía",
+    }
+    # Feeds of the YAML instead (relative); those of other sites are not read.
+    source = site_source(discovery=["links", "rss"], feeds=["/rss/", "https://otro.es/rss"])
+    payload, _, session = crawl(tmp_path / "b", source, FakeSession(pages), html=False)
+    assert payload["feeds"] == [SITE + "/rss/"] and "https://otro.es/rss" not in session.requested

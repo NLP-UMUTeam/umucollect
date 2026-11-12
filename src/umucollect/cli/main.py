@@ -12,6 +12,7 @@ from umucollect.pipeline.collect import collect_all_raw
 from umucollect.pipeline.index import index_all
 from umucollect.pipeline.media import download_all_media
 from umucollect.pipeline.normalize import normalize_all
+from umucollect.pipeline.sources import social_part
 from umucollect.project import prepare_project
 
 app = typer.Typer(help="UMUCollect: local-first data collection toolkit.")
@@ -188,7 +189,7 @@ def collect(
         help="Run only one source by id.",
     ),
 ):
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
     results = collect_all_raw(config, source_id=source)
 
     for result in results:
@@ -220,7 +221,7 @@ def normalize(
     ),
 ):
     """Normalize raw runs to accounts, posts and comments: normalized/<platform>/<run_id>/."""
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
 
     for name, counts in normalize_all(config, run_id=run, all_sources=all_sources).items():
         summary = ", ".join(f"{kind}={count}" for kind, count in counts.items())
@@ -244,7 +245,7 @@ def index(
     ),
 ):
     """Load normalized records into the accounts, posts and comments tables."""
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
 
     for name, result in index_all(config, platform=platform, run_id=run).items():
         if isinstance(result, dict):
@@ -273,7 +274,7 @@ def media(
     ),
 ):
     """Download the media files referenced in the raw data and register them in SQLite."""
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
     results = download_all_media(config, source_id=source, run_id=run)
 
     for source_id, statuses in results.items():
@@ -319,7 +320,7 @@ def export(
     from umucollect.export import ExportError, run_export, run_exports
     from umucollect.pipeline.runs import new_run_id
 
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
     run_id = new_run_id()
 
     try:
@@ -349,6 +350,30 @@ def export(
         typer.echo("No exports in the YAML (add an exports: block or use --dataset).", err=True)
     for result in results:
         typer.echo(f"{result.export_id}: {result.rows} rows -> {result.path}", err=True)
+
+
+
+@app.command("news")
+def news(
+    config_path: str,
+    summary: bool = typer.Option(
+        False, "--summary", help="Only show what the news part has (no download)."
+    ),
+):
+    """News of the project (`news:`): choose from the URLs of the shared crawler the ones that
+    talk about the project, download them and index them in its news part."""
+    import json
+
+    from umucollect.pipeline.news import news_summary
+    from umucollect.pipeline.run import STEPS
+    from umucollect.pipeline.runs import new_run_id
+
+    config = load_config_with_env(config_path)
+    if not summary:
+        result = STEPS["news"](config, new_run_id())
+        for line in result.lines:
+            typer.echo(line)
+    typer.echo(json.dumps(news_summary(config), indent=2, ensure_ascii=False))
 
 
 @app.command("stats")
@@ -385,7 +410,7 @@ def stats(
     if output_format not in ("table", "json", "csv"):
         raise typer.BadParameter("use table, json or csv", param_hint="--format")
 
-    config = load_config_with_env(config_path)
+    config = social_part(load_config_with_env(config_path))  # sites of news: `news`
     result = compute_stats(
         config,
         by=by,

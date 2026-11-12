@@ -37,6 +37,10 @@ class PathConfig(BaseModel):
     base: str = "."
     rrss: str = "{base}"
     news: str = "{base}/news"
+    # Phase 1 of the news (the `sites:` of a project with `news:`): database with the URLs of
+    # the sites and the HTML of their start pages. Projects with the same `web` share it: a URL
+    # found by one is seen by all (e.g. /data/umucollect-projects/crawler).
+    web: str = "{base}/web"
 
 
 class DatabaseStorageConfig(BaseModel):
@@ -272,11 +276,16 @@ class SiteDefaults(BaseModel):
     """Settings of every site of `sites:` (config/sites.py); each site can change them."""
 
     # links: from the start pages, follow the links of the site (any site); sitemap: also the
-    # site's sitemaps (optional, for sites that publish them).
-    discovery: list[Literal["links", "sitemap", "sections"]] = Field(
+    # site's sitemaps (optional, for sites that publish them); rss: also its RSS/Atom feeds
+    # (the headline and date of every entry).
+    discovery: list[Literal["links", "sitemap", "sections", "rss"]] = Field(
         default_factory=lambda: ["links"]
     )
     max_depth: int = Field(default=1, ge=0)  # link levels followed from the start pages
+    # all: download every page found; links: only the pages whose links are followed (the start
+    # pages and those above max_depth), the last level is listed with the text of its link, for
+    # the news of each project (`news:`) to choose what to download.
+    download: Literal["all", "links"] = "all"
     max_pages: int = Field(default=50, ge=1)  # pages downloaded per run and site
     max_new_urls: int = Field(default=500, ge=1)  # new URLs registered per run and site
     # Pages of the same item (a forum thread, a listing) followed after the first one: a link
@@ -315,9 +324,12 @@ class SiteConfig(BaseModel):
     include_urls: list[str] | None = None
     exclude_urls: list[str] | None = None
     sitemaps: list[str] | None = None
+    # RSS/Atom feeds read with `discovery: [links, rss]` (default: those its start pages announce).
+    feeds: list[str] | None = None
     schedule: str | None = None
-    discovery: list[Literal["links", "sitemap", "sections"]] | None = None
+    discovery: list[Literal["links", "sitemap", "sections", "rss"]] | None = None
     max_depth: int | None = Field(default=None, ge=0)
+    download: Literal["all", "links"] | None = None
     max_pages: int | None = Field(default=None, ge=1)
     max_new_urls: int | None = Field(default=None, ge=1)
     follow_pages: int | None = Field(default=None, ge=1)
@@ -475,7 +487,47 @@ class ExportConfig(BaseModel):
         return value
 
 
-PipelineStep = Literal["collect", "media", "normalize", "index", "export"]
+PipelineStep = Literal["collect", "media", "normalize", "index", "export", "news"]
+
+
+class NewsConfig(BaseModel):
+    """News of the project (pipeline/news.py), in two phases. Phase 1: the `sites:` of the YAML
+    are crawled into `paths.web` (shared by the projects with the same folder): their URLs, with
+    the text of their links and the headlines of their feeds, in its `web_urls` table. Phase 2:
+    the project picks the ones that talk about it (its `keywords`), downloads them and keeps them
+    in `paths.news`. With `web` (another YAML, e.g. a crawler of its own in cron), phase 1 is
+    that YAML's and the project only does phase 2."""
+
+    # Optional: YAML of a crawler that does phase 1 (relative to this YAML's folder or absolute);
+    # then the `sites:` of this YAML are not crawled.
+    web: str | None = None
+    keywords: list[str] = Field(min_length=1)
+    # Where a keyword is looked for: the URL, the text of its link, the headline its sitemap
+    # gives, and the title/text of the pages the crawler already downloaded.
+    match_on: list[Literal["url", "link_text", "title", "text"]] = Field(
+        default_factory=lambda: ["url", "link_text", "title", "text"]
+    )
+    sites: list[str] | None = None  # ids of sites of the crawler YAML; None: all
+    # Pages of the project on the sites of the crawler, downloaded every run to find its news:
+    # tag pages, the site's search ({keyword} is replaced by every keyword). Site id -> URLs or
+    # paths. Their links are registered in the shared web_urls (found_via project:<id>).
+    seeds: dict[str, list[str]] = Field(default_factory=dict)
+    include_urls: list[str] = Field(default_factory=list)  # pages always taken (whole URLs)
+    # Sites of `sites:` whose every page is taken, with or without a keyword (e.g. the website of
+    # the project itself).
+    whole_sites: list[str] = Field(default_factory=list)
+    exclude_urls: list[str] = Field(default_factory=list)  # regular expressions left out
+    since_days: int = Field(default=0, ge=0)  # only URLs found in the last N days; 0: all
+    max_pages: int = Field(default=100, ge=1)  # pages downloaded per run
+    # After downloading, keep only pages whose URL, title, description or text has a keyword
+    # (the link text can be misleading); the others stay in news_matches as discarded.
+    confirm: bool = True
+    delay: float = Field(default=2.0, ge=0)  # between requests to sites not in the crawler YAML
+    user_agent: str = "UMUCollect/1.0 (research; Universidad de Murcia)"
+    # Files of the news pages (the images of their own content...), in paths.news/media. Default:
+    # images and thumbnails, no videos (those of the social networks are in `media:`). With
+    # `news.web`, the media of that crawler YAML.
+    media: MediaConfig | None = None
 
 
 class PipelineConfig(BaseModel):
@@ -505,6 +557,9 @@ class UMUCollectProjectConfig(BaseModel):
     deduplication: DeduplicationConfig = Field(default_factory=DeduplicationConfig)
     exports: list[ExportConfig] = Field(default_factory=list)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    news: NewsConfig | None = None
+    # Folder of the YAML the config was read from (config/loader.py), for relative paths.
+    config_dir: str | None = None
 
     @model_validator(mode="after")
     def _expand_accounts(self) -> UMUCollectProjectConfig:

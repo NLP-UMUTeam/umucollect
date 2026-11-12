@@ -83,6 +83,7 @@ unexpected error in any other step stops the run. Each step can also be run on i
 | `umucollect normalize <yaml>` | Converts the latest raw run of each source to accounts, posts and comments (pages for websites, from their saved HTML). `--run` picks a run; `--all-sources` also normalizes the raw data of sources no longer in the YAML (renamed, or of a disabled platform). |
 | `umucollect index <yaml>` | Loads the normalized records into SQLite. `--platform` and `--run` restrict it. |
 | `umucollect export <yaml>` | Writes the `exports:` of the YAML to CSV or JSON Lines (optional pipeline step `export`). |
+| `umucollect news <yaml>` | News of the project (`news:`): picks from the URLs of the shared crawler the ones that talk about it, downloads them into `paths.news` and indexes them (optional pipeline step `news`). `--summary` only shows what it has. |
 
 Every `run` writes a manifest, `{rrss}/manifests/<run_id>.json`, whatever its outcome: steps,
 durations, problems and, per source, what was collected and its Apify cost.
@@ -110,7 +111,8 @@ Projects with websites (`sites:`) also get:
 
 - **Websites**: one row per site with the URLs found and downloaded (+new), % downloaded, pending,
   failed and other states (`not_html`, `other_language`, `excluded`); the % of pages with text
-  (at least 200 characters), date and image; pages served from another URL (redirected, e.g. a
+  (at least 200 characters), date and image; listed URLs (`download: links`); pages served from
+  another URL (redirected, e.g. a
   login notice); pages and seconds of its last run; last download.
 - **Pages by type** (`page_type`: what each page says it is) and **by section** (first part of the
   URL path; the 10 most frequent of each site).
@@ -333,8 +335,11 @@ Sources are `<query>_<platform>_search` (and `_comments`); every record keeps th
 
 ```yaml
 site_defaults:               # every site can change any of them
-  discovery: [links]         # links: follow the links of the site; add `sitemap` to read its sitemaps
+  discovery: [links]         # links: follow the links of the site; add `sitemap` to read its
+                             # sitemaps and `rss` its RSS/Atom feeds (`feeds:` of a site, else
+                             # the ones its start pages announce): headline and date of every entry
   max_depth: 1               # link levels followed from the start pages
+  download: all              # all | links: only the pages whose links are followed (see News)
   max_pages: 50              # pages downloaded per run and site (the rest stay pending)
   max_new_urls: 500          # new URLs registered per run and site
   delay: 2.0                 # seconds between requests to the same site
@@ -417,6 +422,70 @@ The common fields of a page come from its main JSON-LD object (the one that says
 entity of the page, else the first one that is not about the site: `WebSite`, `Organization`,
 `BreadcrumbList`...), its Open Graph tags or its `<meta>` tags, the first one that gives them.
 Pages built with JavaScript only give what their HTML has (no browser is run).
+
+Every URL keeps the text of the link where it was found (`link_text`: the headline of a news
+item, the title of a thread) and the headline its sitemap gives (`title`).
+
+### News of a project (`news:`)
+
+One YAML per project with everything: its accounts and queries, its `sites:` and its `news:`
+(see [`examples/project.example.full.yaml`](examples/project.example.full.yaml)). With a `news:`
+block, the sites are the news of the project, in two phases, both run by the `news` step (last in
+`pipeline.steps`, or `umucollect news <yaml>`); `collect`, `media`, `normalize` and `index` do the
+social networks only.
+
+**Phase 1**: the sites are crawled into `paths.web` (default `{base}/web`; projects with the same
+folder share it: a URL found by one is seen by all), usually with `download: links` and
+`discovery: [links, rss]`: only the pages whose links are followed are downloaded (the start
+pages, and those above `max_depth`); the pages of the last level are registered in its `web_urls`
+as `listed`, with their link text and the headline of their feed entry, not downloaded.
+**Phase 2**: the project picks the ones that talk about it and downloads them into `paths.news`.
+
+```yaml
+paths:
+  base: /data/umucollect-projects/los40
+  rrss: "{base}/rrss"
+  news: "{base}/news"          # where the news of the project go
+  web: /data/umucollect-projects/crawler   # phase 1, shared
+
+pipeline:
+  steps: [collect, media, normalize, index, news]
+
+site_defaults: {discovery: [links, rss], download: links}
+sites:
+  - {id: abc, url: "https://www.abc.es"}
+  - {id: eldiario, url: "https://www.eldiario.es"}
+
+news:
+  keywords: ["LOS40", "40 Principales"]
+  match_on: [url, link_text, title, text]   # default: all
+  sites: [abc, lavanguardia]   # ids of the crawler's sites; default: all
+  seeds:                       # pages of the project on those sites (tags, searches): their
+    abc: ["/temas/{keyword}/"] #   links go to the shared web_urls ({keyword}: every keyword)
+  include_urls: []             # pages always taken (any site)
+  exclude_urls: []             # regular expressions left out
+  since_days: 0                # only URLs found in the last N days (0: all)
+  max_pages: 30                # pages downloaded per run (the rest in the next runs)
+  confirm: true                # keep only pages that say a keyword (URL, title, text...)
+  whole_sites: []              # sites whose every page is taken (e.g. the project's website)
+  media: {mode: archive, types: {images: true, thumbnails: true, videos: false}}  # default
+  # web: crawler.yaml          # optional: phase 1 is another YAML's (a crawler with its own
+                               # cron); then the sites of this YAML are not crawled
+```
+
+On every run: the seeds are downloaded and their links registered in the shared `web_urls`
+(`found_via: project:<id>`); the candidates are the URLs of `web_urls` whose URL, link text or
+headline has a keyword, and the pages the crawler already downloaded whose title or text has one
+(not its start pages, which link everything), plus `include_urls`. Keywords are matched as whole
+words, without case or accents (`Núcleo Nacional` finds "NUCLEO nacional"; `LOS40` does not find
+"los 40 años"); in URLs also without spaces (`BBK Live` finds `/bbklive-2027/`). Each candidate
+is downloaded (or its HTML taken from the crawler, if it has it) into `paths.news`, like the
+crawler does (`raw/<site>_web/<run_id>.json` and the HTML of every page), then normalized, its
+media downloaded and indexed in `{news}/db.sqlite` (`pages`, `media`...). Its table
+`news_matches` says, for every URL looked at, the keyword, where it matched (`url`,
+`link_text`, `title`, `text`, `include`) and its status: `matched`, `discarded` (with `confirm`,
+the page does not say any keyword: its HTML is kept, it is not normalized), `failed` (retried
+up to 3 times) or `not_html`. robots.txt is respected as in the crawler.
 
 ### Sources
 

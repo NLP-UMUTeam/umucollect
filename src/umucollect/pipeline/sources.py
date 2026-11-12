@@ -28,3 +28,13 @@ def select_sources(
         return config.sources
 
     return [get_source_by_id(config, source_id)]
+
+def social_part(config: UMUCollectProjectConfig) -> UMUCollectProjectConfig:
+    """The project without the sites of its news: with a `news:` block, the `sites:` of the YAML
+    are phase 1 of its news, crawled by the `news` step into `paths.web` (pipeline/news.py),
+    not by `collect` into `paths.rrss`. Without `news:`, the project as it is."""
+    if config.news is None or not any(source.kind == "web" for source in config.sources):
+        return config
+    return config.model_copy(
+        update={"sources": [source for source in config.sources if source.kind != "web"]}
+    )

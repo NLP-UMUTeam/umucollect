@@ -8,7 +8,9 @@ Tables:
 - snapshots: one row per record, run and source, with the values that change over time
   (followers, likes, views...). This is the history across collection runs.
 - web_urls: URLs of the websites of `sites:` and their state: pending, downloaded, failed
-  (retried in later runs), not_html, other_language or excluded (connectors/web/crawler.py).
+  (retried in later runs), not_html, other_language, excluded, or listed (found and kept with the
+  text of its link, not downloaded: `download: links`; the news of a project, pipeline/news.py,
+  picks from them) (connectors/web/crawler.py).
 - web_highlights: links of the highlighted boxes of a site (e.g. trending threads), per run.
 - media: one row per downloaded file (or failed/skipped download), linked to its owner
   (account, post or comment) and to its path under {base}/media/.
@@ -184,7 +186,9 @@ OTHER_SCHEMA = [
         downloaded_at TEXT,
         download_run_id TEXT,
         http_status INTEGER,
-        error TEXT
+        error TEXT,
+        link_text TEXT,
+        title TEXT
     )
     """,
     """
@@ -205,6 +209,10 @@ OTHER_SCHEMA = [
     )
     """,
 ]
+
+# Columns added to tables of older databases (init adds them if missing): the text of the link
+# where a URL was found and the headline a sitemap or feed gives for it.
+ADDED_COLUMNS = {"web_urls": {"link_text": "TEXT", "title": "TEXT"}}
 
 # A failed URL is tried again in later runs, up to this number of attempts.
 WEB_MAX_ATTEMPTS = 3
@@ -276,6 +284,12 @@ class SQLiteStore:
 
             for statement in OTHER_SCHEMA:
                 connection.execute(statement)
+
+            for table, columns in ADDED_COLUMNS.items():
+                present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for column, kind in columns.items():
+                    if column not in present:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     # --- Normalized records ---------------------------------------------------------------
 
@@ -416,8 +430,8 @@ class SQLiteStore:
             }
 
     def web_add_urls(self, site: str, rows: list[dict[str, Any]], run_id: str) -> int:
-        """Register new URLs as pending (already known ones are left as they are). Returns how
-        many were new."""
+        """Register new URLs, pending (or the `status` of the row, e.g. listed); already known
+        ones are left as they are. Returns how many were new."""
         now = _utc_now_iso()
         with self.connect() as connection:
             return sum(
@@ -425,8 +439,8 @@ class SQLiteStore:
                     """
                     INSERT OR IGNORE INTO web_urls
                         (url, site, section, found_at, found_run_id, found_via, depth, lastmod,
-                         status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                         status, link_text, title)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["url"],
@@ -437,27 +451,58 @@ class SQLiteStore:
                         row.get("found_via"),
                         row.get("depth"),
                         row.get("lastmod"),
+                        row.get("status") or "pending",
+                        row.get("link_text"),
+                        row.get("title"),
                     ),
                 ).rowcount
                 for row in rows
             )
 
-    def web_pending_urls(self, site: str, limit: int) -> list[dict[str, Any]]:
+    def web_list_deep_pending(self, site: str, max_depth: int) -> int:
+        """`download: links`: pending URLs of the last level (registered when every page was
+        downloaded) are listed instead, as the new ones. Returns how many."""
+        with self.connect() as connection:
+            return connection.execute(
+                "UPDATE web_urls SET status = 'listed' WHERE site = ? AND status = 'pending' "
+                "AND COALESCE(depth, 1) >= ?",
+                (site, max_depth),
+            ).rowcount
+
+    def web_fill_texts(self, rows: list[dict[str, Any]]) -> None:
+        """Text of the link and headline of URLs already known that did not have them yet."""
+        rows = [row for row in rows if row.get("link_text") or row.get("title")]
+        if not rows:
+            return
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                UPDATE web_urls SET link_text = COALESCE(link_text, ?), title = COALESCE(title, ?)
+                WHERE url = ? AND (link_text IS NULL OR title IS NULL)
+                """,
+                [(row.get("link_text"), row.get("title"), row["url"]) for row in rows],
+            )
+
+    def web_pending_urls(
+        self, site: str, limit: int, max_depth: int | None = None
+    ) -> list[dict[str, Any]]:
         """URLs to download: pending ones and then failed ones with attempts left; the nearest to
         the start first (depth), then the newest by date (dated ones before undated ones), then
-        in the order they were found."""
+        in the order they were found. With `max_depth`, only those above it (`download: links`:
+        the pages whose links are followed)."""
         with self.connect() as connection:
             rows = connection.execute(
                 """
                 SELECT url, section, status, attempts, depth, found_via FROM web_urls
                 WHERE site = ? AND (status = 'pending' OR (status = 'failed' AND attempts < ?))
+                    AND (? IS NULL OR COALESCE(depth, 1) < ?)
                 ORDER BY status = 'failed',
                     NOT EXISTS (SELECT 1 FROM web_highlights h
                                 WHERE h.site = web_urls.site AND h.url = web_urls.url),
                     COALESCE(depth, 1), lastmod IS NULL, lastmod DESC, found_at, rowid
                 LIMIT ?
                 """,
-                (site, WEB_MAX_ATTEMPTS, limit),
+                (site, WEB_MAX_ATTEMPTS, max_depth, max_depth, limit),
             ).fetchall()
             return [dict(row) for row in rows]
 

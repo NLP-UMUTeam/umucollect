@@ -58,8 +58,13 @@ schedule: twice_daily
 site_defaults:
   discovery: [links]       # links: follow the links of the site from its start pages; add
                            # `sitemap` to also read its sitemaps (robots.txt, or `sitemaps:`)
+                           # and `rss` its RSS/Atom feeds (`feeds:` of a site, else the ones
+                           # its start pages announce)
   max_depth: 1             # link levels followed from the start pages (1: the start page and
                            # the pages it links)
+  download: all            # all: download every page found; links: only the pages whose links
+                           # are followed (the last level is listed in web_urls with the text
+                           # of its link, for the `news:` of each project to choose from)
   max_pages: 50            # pages downloaded per run and site (the rest stay pending for the
                            # next run; a page is downloaded once, except the start pages)
   max_new_urls: 500        # new URLs registered per run and site

@@ -1,5 +1,6 @@
 """URLs of a website: the links of a page, the rules of the YAML that say which ones belong to the
-crawl, dates written in URLs, and the site's sitemaps (optional way to find pages).
+crawl, dates written in URLs, and the site's sitemaps and RSS/Atom feeds (optional ways to find
+pages, with their headline and date).
 
 Nothing here depends on the kind of site (news, forum, recipes...): every page of the site that
 is not a file can be crawled; what to leave out is said in the YAML (`sections`,
@@ -104,6 +105,31 @@ def links_of(html: str, page_url: str) -> list[str]:
             hrefs.append(href.group(1))
     urls = (clean_url(href, base) for href in hrefs)
     return list(dict.fromkeys(url for url in urls if url))
+
+
+def link_texts(html: str, page_url: str) -> dict[str, str]:
+    """Text of the links of a page, by URL (the first link with text, or its `title`, wins):
+    the headline of a news item, the title of a forum thread... Whitespace is collapsed."""
+    import lxml.html
+    from lxml import etree
+
+    try:
+        root = lxml.html.document_fromstring(html or "<html></html>")
+    except (etree.ParserError, ValueError):
+        return {}
+    base = root.find(".//base")
+    base_url = urljoin(page_url, base.get("href") or "") if base is not None else page_url
+    texts: dict[str, str] = {}
+    for element in root.iter("a", "area"):
+        href = element.get("href")
+        url = clean_url(href, base_url) if href else None
+        if not url or url in texts:
+            continue
+        text = " ".join(element.text_content().split()) if element.tag == "a" else ""
+        text = text or " ".join((element.get("title") or element.get("alt") or "").split())
+        if text:
+            texts[url] = text[:500]
+    return texts
 
 
 def in_crawl(url: str, options: dict[str, Any]) -> bool:
@@ -246,6 +272,99 @@ def from_sitemaps(
                 read.append(child["url"])
                 _, child_entries = parse_sitemap(sitemap_text(child_page))
                 entries.extend({**entry, "found_via": child["url"]} for entry in child_entries)
+    return entries, read
+
+
+# --- RSS and Atom feeds (optional: `discovery: [links, rss]`) ---------------------------------
+
+FEED_TYPE = re.compile(r"""\stype\s*=\s*["']?application/(rss|atom)\+xml""", re.IGNORECASE)
+
+
+def feeds_of(html: str, page_url: str) -> list[str]:
+    """Feeds a page announces (<link rel="alternate" type="application/rss+xml" href=...>)."""
+    feeds = []
+    for tag in LINK_TAG.findall(html or ""):
+        href = LINK_HREF.search(tag)
+        if href and FEED_TYPE.search(tag) and re.search(r"alternate", tag, re.IGNORECASE):
+            url = clean_url(href.group(1), page_url)
+            if url:
+                feeds.append(url)
+    return list(dict.fromkeys(feeds))
+
+
+def _feed_date(value: str | None) -> str | None:
+    """Date of a feed entry as ISO: RSS (Thu, 12 Nov 2026 10:00:00 +0100) or Atom (ISO)."""
+    if not value:
+        return None
+    from email.utils import parsedate_to_datetime
+
+    try:
+        date = parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError, IndexError):
+        date = parse_date(value)
+    if date is None:
+        return None
+    return (date if date.tzinfo else date.replace(tzinfo=UTC)).isoformat()
+
+
+def parse_feed(xml: str | bytes) -> list[dict[str, Any]]:
+    """Entries of an RSS 2.0, RSS 1.0 (RDF) or Atom feed: url, title and lastmod (its date)."""
+    try:
+        root = ET.fromstring(xml.encode("utf-8") if isinstance(xml, str) else xml)
+    except ET.ParseError:
+        return []
+    entries = []
+    for node in root.iter():
+        if _local(node.tag) not in ("item", "entry"):
+            continue
+        values: dict[str, str] = {}
+        link = None
+        for child in node:
+            name, text = _local(child.tag), (child.text or "").strip()
+            if name == "link":
+                href = child.get("href")  # Atom: <link rel="alternate" href="..."/>
+                if href and child.get("rel", "alternate") == "alternate" and link is None:
+                    link = href.strip()
+                elif text and link is None:
+                    link = text
+            elif text and name not in values:
+                values[name] = text
+        link = link or (values.get("guid") if values.get("guid", "").startswith("http") else None)
+        if link:
+            entries.append(
+                {
+                    "url": link,
+                    "title": " ".join(values.get("title", "").split()) or None,
+                    "lastmod": _feed_date(
+                        values.get("pubDate")
+                        or values.get("published")
+                        or values.get("updated")
+                        or values.get("date")
+                    ),
+                }
+            )
+    return entries
+
+
+def from_feeds(
+    client: WebClient, site_url: str, feeds: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Entries of the feeds of a site (only feeds of the site itself), and the feeds read."""
+    entries: list[dict[str, Any]] = []
+    read: list[str] = []
+    for feed in dict.fromkeys(urljoin(site_url, feed) for feed in feeds):
+        if _host(feed) != _host(site_url):
+            continue
+        page = client.get(feed)
+        if not page.ok:
+            continue
+        read.append(feed)
+        # The bytes, so that the XML says its own encoding (a server may not give it).
+        body = page.content if page.content and page.content[:2] != b"\x1f\x8b" else None
+        for entry in parse_feed(body or sitemap_text(page)):
+            url = clean_url(entry["url"], feed)  # without tracking parameters (utm_*...)
+            if url:
+                entries.append({**entry, "url": url, "found_via": feed})
     return entries, read
 
 

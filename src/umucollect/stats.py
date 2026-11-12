@@ -452,7 +452,7 @@ def site_rows(
     connection: sqlite3.Connection, config: UMUCollectProjectConfig, *, since: datetime
 ) -> list[dict[str, Any]]:
     """One row per website: URLs found (+new), downloaded (+new), % downloaded, pending, failed,
-    other states; pages normalized and how many have text (MIN_TEXT_CHARS), date and image; pages
+    listed (`download: links`: found, not to be downloaded by the crawler), other states; pages normalized and how many have text (MIN_TEXT_CHARS), date and image; pages
     served from
     another URL (redirected: e.g. a login notice); last dates; pages and seconds of its last run.
     """
@@ -470,17 +470,18 @@ def site_rows(
                SUM(status = 'downloaded') AS downloaded,
                SUM(status = 'downloaded' AND downloaded_at >= ?) AS downloaded_new,
                SUM(status = 'pending') AS pending, SUM(status = 'failed') AS failed,
-               SUM(status IN ({others})) AS other,
+               SUM(status = 'listed') AS listed, SUM(status IN ({others})) AS other,
                MAX(found_at) AS last_found_at, MAX(downloaded_at) AS last_downloaded_at
         FROM web_urls GROUP BY site
         """,
         (since_iso, since_iso),
     ):
         counts = ("found", "found_new", "downloaded", "downloaded_new", "pending", "failed")
-        entry = {key: row[key] or 0 for key in (*counts, "other")}
+        entry = {key: row[key] or 0 for key in (*counts, "listed", "other")}
         entry["last_found_at"] = row["last_found_at"]
         entry["last_downloaded_at"] = row["last_downloaded_at"]
-        entry["downloaded_pct"] = _pct(entry["downloaded"], entry["found"])
+        # Of the URLs to download: the listed ones (`download: links`) are not.
+        entry["downloaded_pct"] = _pct(entry["downloaded"], entry["found"] - entry["listed"])
         rows[row["site"]] = {"site": row["site"], **entry}
 
     if _has_table(connection, "pages"):
