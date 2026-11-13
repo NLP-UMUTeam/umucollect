@@ -157,20 +157,25 @@ def web_config(config: UMUCollectProjectConfig) -> UMUCollectProjectConfig:
 def crawl_sites(web: UMUCollectProjectConfig, run_id: str) -> dict[str, Any]:
     """Phase 1 of the project's own `sites:`: crawl them (at the same time, as `collect`) into
     `paths.web`, and normalize and index the pages downloaded (the start pages, with
-    `download: links`)."""
-    from umucollect.pipeline.collect import collect_all_raw
-    from umucollect.pipeline.index import index_all
-    from umucollect.pipeline.normalize import normalize_all
+    `download: links`), with the pipeline of any project: so the run also writes its manifest
+    in `paths.web`/manifests, where the crawler's own runs are, and every site has its last run
+    there whoever crawled it."""
+    from umucollect.io.json import read_json
+    from umucollect.pipeline.run import manifest_path, run_pipeline
 
+    web = web.model_copy(
+        update={"pipeline": web.pipeline.model_copy(update={"steps": ["collect", "normalize", "index"]})}
+    )
+    run_pipeline(web, echo=lambda line: None, run_id=run_id)
+    manifest = read_json(manifest_path(web, run_id))
     result: dict[str, Any] = {"sites": {}, "failed": []}
-    for collected in collect_all_raw(web, run_id=run_id):
-        if collected.path:
-            result["sites"][collected.source_id] = "written"
+    collect = next((s for s in manifest["steps"] if s["step"] == "collect"), {})
+    for source in (collect.get("details") or {}).get("sources") or []:
+        if source.get("status") == "written":
+            result["sites"][source["source_id"]] = "written"
         else:
-            result["failed"].append(f"{collected.source_id}: {collected.error or collected.skipped}")
-    if result["sites"]:
-        normalize_all(web, run_id=run_id)
-        index_all(web, run_id=run_id)
+            error = str(source.get("error") or source.get("reason") or "").splitlines()[:1]
+            result["failed"].append(f"{source['source_id']}: {' '.join(error)}")
     return result
 
 

@@ -259,6 +259,9 @@ def test_one_yaml_with_everything_crawls_its_sites_as_phase_1(projects):
         listed = connection.execute("SELECT COUNT(*) FROM web_urls WHERE status = 'listed'")
         assert listed.fetchone()[0] == 4
     assert (shared / "raw" / "diario_web" / "20261112T080000Z.json").exists()
+    # Its manifest is in the shared folder too, with the outcome of every site.
+    phase1 = json.loads((shared / "manifests" / "20261112T080000Z.json").read_text())
+    assert [s["source_id"] for s in phase1["steps"][0]["details"]["sources"]] == ["diario_web"]
     with sqlite3.connect(projects / "bbk" / "news" / "db.sqlite") as connection:
         assert connection.execute("SELECT url FROM pages").fetchall() == [
             (f"{SITE}/musica/bbk-live-cartel-20261110.html",)
