@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.io.json import read_jsonl
 from umucollect.pipeline.normalize import (
@@ -27,7 +27,7 @@ def index_all(
     run_id: str | None = None,
 ) -> dict[str, Any]:
     """Load normalized runs (the latest per platform by default) into the SQLite tables."""
-    store = SQLiteStore(Path(config.storage.database.path.format(base=config.paths.base)))
+    store = SQLiteStore(format_path(config.storage.database.path, config))
     store.init()
 
     results: dict[str, Any] = {}

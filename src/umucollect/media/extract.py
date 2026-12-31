@@ -13,11 +13,14 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
+
+from umucollect.normalize import PAYLOAD_ITEM_FILTERS
 
 @dataclass(frozen=True)
 class MediaRef:
     platform: str
-    owner_type: str  # account | post | comment
+    owner_type: str  # account | post | comment | page
     owner_id: str
     role: str  # avatar | banner | image | video | thumbnail | cover | gif | audio | subtitles
     #            video_track | audio_track (separate streams, merged into `video`)
@@ -406,10 +409,57 @@ def extract_youtube_search(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
         )
 
 
+# --- Websites: crawler web/html (connectors/web/) ---------------------------------------------
+
+
+def _videos(value: Any) -> list[dict[str, Any]]:
+    items = value if isinstance(value, list) else [value]
+    return [item for item in items if isinstance(item, dict)]
+
+
+def extract_web_pages(raw_payload: dict[str, Any]) -> Iterator[MediaRef]:
+    """Media of the page's own content, not every image of the page (logos, menus, other pages):
+    the images of its main JSON-LD object, else its og:image unless the page is the site itself
+    (og:type website: home pages, sections); and the videos of the main object (thumbnail, and
+    the file when there is a direct `contentUrl`). Photos of the authors are not downloaded
+    (personal data, as the avatars of third parties in social networks)."""
+    from umucollect.normalize.html import extract
+    from umucollect.normalize.web import (
+        images_of,
+        main_images,
+        main_object,
+        page_items,
+        saved_pages,
+    )
+
+    for page, html in saved_pages(raw_payload):
+        owner = page["page_id"]
+        base_url = page.get("final_url") or page["url"]
+        parts = extract(html, base_url, text=False)
+        main = main_object(parts["jsonld"], [page["url"], base_url, parts["meta"].get("canonical")])
+        for position, url in enumerate(main_images(parts, main, base_url), start=1):
+            yield MediaRef("web", "page", owner, "image", position, url)
+        for position, video in enumerate(_videos((main or {}).get("video")), start=1):
+            for url in images_of(video.get("thumbnailUrl")):
+                yield MediaRef("web", "page", owner, "thumbnail", position, url)
+                break
+            for url in images_of(video.get("contentUrl")):  # some sites give it empty
+                yield MediaRef("web", "page", owner, "video", position, url)
+                break
+        # Images and gifs of every item (forum message), owned by it: "look at this" + its
+        # image. Their videos and embedded players are kept as links in the item, not
+        # downloaded (context/NOTICIAS.md).
+        for item in page_items(page, html, raw_payload):
+            for position, url in enumerate(item["images"], start=1):
+                role = "gif" if urlparse(url).path.lower().endswith(".gif") else "image"
+                yield MediaRef("web", "comment", item["comment_id"], role, position, url)
+
+
 PAYLOAD_EXTRACTORS: dict[str, Callable[[dict[str, Any]], Iterator[MediaRef]]] = {
     "youtube/channel": extract_youtube_channel,
     # Search with `details`: the videos found (thumbnail and full video), as in a channel.
     "youtube/search": extract_youtube_channel,
+    "web/html": extract_web_pages,
 }
 
 
@@ -452,6 +502,11 @@ def extract_media_refs(raw_payload: dict[str, Any]) -> list[MediaRef]:
         extractor = ITEM_EXTRACTORS.get(actor_id or "")
         if extractor is None:
             continue
+
+        # Only what was asked for (e.g. no media of ads among the replies of X conversations).
+        item_filter = PAYLOAD_ITEM_FILTERS.get(actor_id or "")
+        if item_filter is not None:
+            items = item_filter(raw_payload, items)
 
         for item in items:
             for ref in extractor(item):

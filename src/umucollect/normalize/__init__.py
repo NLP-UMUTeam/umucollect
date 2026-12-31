@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from umucollect.normalize import facebook, instagram, tiktok, twitter, youtube
+from umucollect.normalize import facebook, instagram, tiktok, twitter, web, youtube
 
 ITEM_NORMALIZERS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
     "apify/instagram-scraper": instagram.normalize_scraper_item,
@@ -31,6 +31,14 @@ LINKED_DATASET_NORMALIZERS: dict[
 }
 
 
+# Per Actor, which items of a raw payload belong to what was asked for (the others are dropped
+# before normalizing, e.g. ads among the replies of X conversations).
+PAYLOAD_ITEM_FILTERS: dict[str, Callable[[dict[str, Any], list[dict[str, Any]]], list]] = {
+    "apidojo/tweet-scraper": twitter.requested_items,
+    "61RPP7dywgiy0JPD0": twitter.requested_items,
+}
+
+
 class UnsupportedPayload(ValueError):
     """Raised when no normalizer knows the Actor or connector of a raw payload."""
 
@@ -45,7 +53,11 @@ def _batches(payload: dict[str, Any]):
 
 
 def normalize_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return account, post and comment records of one raw payload (not yet deduplicated)."""
+    """Return account, post and comment records of one raw payload (not yet deduplicated);
+    page records for websites."""
+    if payload.get("connector") == "web/html":
+        return web.normalize_site_payload(payload)
+
     if payload.get("connector") == "youtube/channel":
         return youtube.normalize_channel_payload(payload)
 
@@ -61,6 +73,9 @@ def normalize_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
             continue
 
         known = True
+        item_filter = PAYLOAD_ITEM_FILTERS.get(actor_id or "")
+        if item_filter is not None:
+            items = item_filter(payload, items)
         for item in items:
             records.extend(normalizer(item))
 

@@ -7,6 +7,11 @@ Tables:
   fields as columns for easy queries and the whole record in data_json.
 - snapshots: one row per record, run and source, with the values that change over time
   (followers, likes, views...). This is the history across collection runs.
+- web_urls: URLs of the websites of `sites:` and their state: pending, downloaded, failed
+  (retried in later runs), not_html, other_language, excluded, or listed (found and kept with the
+  text of its link, not downloaded: `download: links`; the news of a project, pipeline/news.py,
+  picks from them) (connectors/web/crawler.py).
+- web_highlights: links of the highlighted boxes of a site (e.g. trending threads), per run.
 - media: one row per downloaded file (or failed/skipped download), linked to its owner
   (account, post or comment) and to its path under {base}/media/.
 
@@ -73,6 +78,23 @@ RECORD_TABLES: dict[str, dict[str, Any]] = {
             "replies_count",
         ],
     },
+    "page": {
+        "table": "pages",
+        "columns": [
+            "platform",
+            "page_id",
+            "url",
+            "site",
+            "section",
+            "depth",
+            "page_type",
+            "title",
+            "created_at",
+            "lang",
+            "http_status",
+            "fetched_at",
+        ],
+    },
 }
 
 METRIC_COLUMNS = {"likes", "comments", "shares", "views"}
@@ -84,6 +106,7 @@ INTEGER_COLUMNS = METRIC_COLUMNS | {
     "total_views",
     "depth",
     "replies_count",
+    "http_status",
 }
 
 MEDIA_COLUMNS = [
@@ -147,7 +170,52 @@ OTHER_SCHEMA = [
     """
     CREATE INDEX IF NOT EXISTS idx_media_media_id ON media(media_id)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS web_urls (
+        url TEXT PRIMARY KEY,
+        site TEXT NOT NULL,
+        section TEXT,
+        found_at TEXT NOT NULL,
+        found_run_id TEXT,
+        found_via TEXT,
+        depth INTEGER,
+        lastmod TEXT,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        downloaded_at TEXT,
+        download_run_id TEXT,
+        http_status INTEGER,
+        error TEXT,
+        link_text TEXT,
+        title TEXT
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_web_urls_site_status ON web_urls(site, status)
+    """,
+    # Links of the highlighted boxes of a site (`highlights:` in the YAML, e.g. the trending
+    # threads of a forum), one row per run in which a link was in a box, with its position.
+    """
+    CREATE TABLE IF NOT EXISTS web_highlights (
+        site TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        rank INTEGER,
+        seen_at TEXT NOT NULL,
+        found_on TEXT,
+        PRIMARY KEY (site, name, url, run_id)
+    )
+    """,
 ]
+
+# Columns added to tables of older databases (init adds them if missing): the text of the link
+# where a URL was found and the headline a sitemap or feed gives for it.
+ADDED_COLUMNS = {"web_urls": {"link_text": "TEXT", "title": "TEXT"}}
+
+# A failed URL is tried again in later runs, up to this number of attempts.
+WEB_MAX_ATTEMPTS = 3
 
 
 def _utc_now_iso() -> str:
@@ -174,6 +242,8 @@ def _snapshot(record: dict[str, Any]) -> dict[str, Any]:
         return {key: record.get(key) for key in keys}
     if record["record_type"] == "post":
         return record.get("metrics") or {}
+    if record["record_type"] == "page":
+        return {"modified_at": record.get("modified_at")}
     return {"likes": record.get("likes"), "replies_count": record.get("replies_count")}
 
 
@@ -183,7 +253,8 @@ class SQLiteStore:
 
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path)
+        # Websites are collected in parallel threads: wait for a lock instead of failing.
+        connection = sqlite3.connect(self.path, timeout=60)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -213,6 +284,12 @@ class SQLiteStore:
 
             for statement in OTHER_SCHEMA:
                 connection.execute(statement)
+
+            for table, columns in ADDED_COLUMNS.items():
+                present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for column, kind in columns.items():
+                    if column not in present:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     # --- Normalized records ---------------------------------------------------------------
 
@@ -342,3 +419,128 @@ class SQLiteStore:
                 (media_id, sha256),
             ).fetchone()
             return None if row is None else row["file_path"]
+
+    # --- Web URLs (crawler of websites, connectors/web/) --------------------------------------
+
+    def web_known_urls(self, site: str) -> set[str]:
+        with self.connect() as connection:
+            return {
+                row["url"]
+                for row in connection.execute("SELECT url FROM web_urls WHERE site = ?", (site,))
+            }
+
+    def web_add_urls(self, site: str, rows: list[dict[str, Any]], run_id: str) -> int:
+        """Register new URLs, pending (or the `status` of the row, e.g. listed); already known
+        ones are left as they are. Returns how many were new."""
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            return sum(
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO web_urls
+                        (url, site, section, found_at, found_run_id, found_via, depth, lastmod,
+                         status, link_text, title)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["url"],
+                        site,
+                        row.get("section"),
+                        now,
+                        run_id,
+                        row.get("found_via"),
+                        row.get("depth"),
+                        row.get("lastmod"),
+                        row.get("status") or "pending",
+                        row.get("link_text"),
+                        row.get("title"),
+                    ),
+                ).rowcount
+                for row in rows
+            )
+
+    def web_list_deep_pending(self, site: str, max_depth: int) -> int:
+        """`download: links`: pending URLs of the last level (registered when every page was
+        downloaded) are listed instead, as the new ones. Returns how many."""
+        with self.connect() as connection:
+            return connection.execute(
+                "UPDATE web_urls SET status = 'listed' WHERE site = ? AND status = 'pending' "
+                "AND COALESCE(depth, 1) >= ?",
+                (site, max_depth),
+            ).rowcount
+
+    def web_fill_texts(self, rows: list[dict[str, Any]]) -> None:
+        """Text of the link and headline of URLs already known that did not have them yet."""
+        rows = [row for row in rows if row.get("link_text") or row.get("title")]
+        if not rows:
+            return
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                UPDATE web_urls SET link_text = COALESCE(link_text, ?), title = COALESCE(title, ?)
+                WHERE url = ? AND (link_text IS NULL OR title IS NULL)
+                """,
+                [(row.get("link_text"), row.get("title"), row["url"]) for row in rows],
+            )
+
+    def web_pending_urls(
+        self, site: str, limit: int, max_depth: int | None = None
+    ) -> list[dict[str, Any]]:
+        """URLs to download: pending ones and then failed ones with attempts left; the nearest to
+        the start first (depth), then the newest by date (dated ones before undated ones), then
+        in the order they were found. With `max_depth`, only those above it (`download: links`:
+        the pages whose links are followed)."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT url, section, status, attempts, depth, found_via FROM web_urls
+                WHERE site = ? AND (status = 'pending' OR (status = 'failed' AND attempts < ?))
+                    AND (? IS NULL OR COALESCE(depth, 1) < ?)
+                ORDER BY status = 'failed',
+                    NOT EXISTS (SELECT 1 FROM web_highlights h
+                                WHERE h.site = web_urls.site AND h.url = web_urls.url),
+                    COALESCE(depth, 1), lastmod IS NULL, lastmod DESC, found_at, rowid
+                LIMIT ?
+                """,
+                (site, WEB_MAX_ATTEMPTS, max_depth, max_depth, limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def web_add_highlights(
+        self, site: str, name: str, urls: list[str], run_id: str, found_on: str
+    ) -> None:
+        """The links of a highlighted box seen in this run, in order (rank 1, 2...)."""
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO web_highlights
+                    (site, name, url, run_id, rank, seen_at, found_on)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (site, name, url, run_id, rank, now, found_on)
+                    for rank, url in enumerate(urls, 1)
+                ],
+            )
+
+    def web_mark_url(
+        self,
+        url: str,
+        status: str,
+        *,
+        run_id: str,
+        http_status: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        now = _utc_now_iso()
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE web_urls SET status = ?, attempts = attempts + 1, last_attempt_at = ?,
+                    downloaded_at = CASE WHEN ? = 'downloaded' THEN ? ELSE downloaded_at END,
+                    download_run_id = ?, http_status = ?, error = ?
+                WHERE url = ?
+                """,
+                (status, now, status, now, run_id, http_status, error, url),
+            )

@@ -14,6 +14,12 @@ dependencies = [
     "yt-dlp[default]>=2026.8.19",
     "deno>=2.9",
     "tqdm>=4.66,<5",
+    # Main text of web pages, without menus nor ads (websites of `sites:`).
+    "trafilatura>=2.0,<3",
+    # CSS selectors on web pages (`extract.selectors` of `sites:`), with lxml.
+    "cssselect>=1.2,<2",
+    # Dates written by websites ("Ayer 20:19", "29-oct-2026"), for forum messages.
+    "dateparser>=1.2,<2",
 ]
 
 [project.optional-dependencies]

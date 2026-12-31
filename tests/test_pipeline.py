@@ -259,3 +259,30 @@ def test_payload_items_understands_youtube_payloads():
 
     assert [video["id"] for video in payload_items(channel)] == ["v1", "v2"]
     assert len(payload_items(search)) == 1
+
+
+def test_run_only_normalizes_and_indexes_what_it_collected(tmp_path, monkeypatch):
+    """A platform not collected in this run (turned off, failed, nothing new) is not processed
+    again; when it is collected again, it goes in as usual. Valid for any platform."""
+    from umucollect.pipeline import run as run_module
+
+    config = UMUCollectProjectConfig.model_validate(
+        {"project": {"id": "t"}, "paths": {"base": str(tmp_path)}}
+    )
+    normalized, indexed = [], []
+    monkeypatch.setattr(
+        run_module, "normalize_all", lambda c, run_id=None: normalized.append(run_id) or {}
+    )
+    monkeypatch.setattr(
+        run_module, "index_all", lambda c, run_id=None: indexed.append(run_id) or {}
+    )
+    monkeypatch.setattr(run_module, "collect_all_raw", lambda c, run_id=None: [])
+    monkeypatch.setattr(run_module, "download_all_media", lambda c: {})
+
+    run_module.run_pipeline(config, echo=lambda line: None, run_id="R2")
+    assert normalized == ["R2"] and indexed == ["R2"]
+
+    # Without a collect step (e.g. only normalize and index by hand): the latest runs, as before.
+    config.pipeline.steps = ["normalize", "index"]
+    run_module.run_pipeline(config, echo=lambda line: None, run_id="R3")
+    assert normalized[-1] is None and indexed[-1] is None

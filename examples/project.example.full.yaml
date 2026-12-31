@@ -1,0 +1,154 @@
+# A project with everything in one YAML (LOS40): its accounts on the social networks, a search of
+# posts that name it, and its news in newspapers and a forum. Other examples show one part only:
+# project.example.bbk.yaml (social networks), project.example.web.yaml (websites).
+#
+#   umucollect validate examples/project.example.full.yaml --show-sources
+#   umucollect run examples/project.example.full.yaml
+#
+# What goes where (paths:):
+#   {base}/rrss/   social networks: db.sqlite, raw/, normalized/, media/, manifests/, stats/
+#   {base}/news/   the news of the project: db.sqlite (pages, news_matches), raw/, media/
+#   {web}/         phase 1 of the news: the URLs of the sites (web_urls) and their front pages;
+#                  projects with the same `web` share it (a URL found by one is seen by all)
+#   {base}/logs/   logs of the cron runs
+#
+# The run: collect -> media -> normalize -> index do the social networks (accounts:, queries:);
+# `news` (last) crawls the sites (phase 1: front pages, links and RSS feeds, only URLs and
+# headlines) and then downloads the pages that say one of the `news.keywords` (phase 2).
+
+project:
+  id: los40
+  name: LOS40
+  description: LOS40 on Instagram, X, TikTok, Facebook and YouTube, posts that name it, and its news.
+  timezone: Europe/Madrid
+
+paths:
+  base: /data/umucollect-projects/los40
+  rrss: "{base}/rrss"
+  news: "{base}/news"
+  web: /data/umucollect-projects/crawler     # shared with the other projects
+
+media:                     # files of the social networks (the news have news.media)
+  mode: archive
+  types: {thumbnails: true, images: true, videos: true, audio: true, subtitles: true}
+  limits: {max_file_size_mb: 4000}
+  ytdlp: {max_height: 1080, subtitle_langs: ["es", "en", ".*-orig"]}
+
+pipeline:
+  steps: [collect, media, normalize, index, news]
+
+credentials:
+  - {id: apify_main, provider: apify, type: api_token, env: APIFY_TOKEN}
+  - {id: yt_main, provider: youtube, type: api_key, env: YOUTUBE_API_KEY}
+
+# Cron: `umucollect cron install examples/project.example.full.yaml` writes the crontab lines.
+schedules:
+  twice_daily: "5 8,20 * * *"
+schedule: twice_daily
+
+# --- Social networks ----------------------------------------------------------------------------
+
+account_defaults:
+  posts: 20                # at most 20 posts per platform on every run
+  comments_per_post: 50
+  since_days: 7            # posts of the last 7 days: new ones + revisit of recent ones
+  disabled_platforms: [instagram]   # off (the most expensive); its handles are kept
+
+accounts:
+  - id: los40
+    category: evento
+    platforms:
+      instagram: los40spain
+      x: los40
+      tiktok: los40spain
+      facebook: los40
+      youtube: https://www.youtube.com/channel/UCDwjiSF4qEb3aeT3ZLkPc_Q
+
+queries:                   # posts of anyone that name it (Apify cost per result: keep it small)
+  - id: los40_music_awards
+    terms: ["#LOS40MusicAwards"]
+    category: busqueda
+    platforms: [x, tiktok, youtube]
+    posts: 10
+    since_days: 1
+    language: es
+
+# --- Websites (phase 1 of the news) -------------------------------------------------------------
+
+# Websites: phase 1 of the news. Every run downloads their front page (and the start_urls) and
+# reads their RSS feeds; the news they link are listed in paths.web with their headline, and the
+# `news` step downloads the ones that say a keyword. Checked on 2026-11-12 (robots.txt allows us,
+# the front page has links with headlines). Left out because they answer 403/406 to us:
+# elpais.com, elconfidencial.com, cadenaser.com, elperiodico.com. exclude_sections: author and tag
+# pages, not news.
+site_defaults:
+  discovery: [links, rss]  # links of the start pages + entries of their RSS feeds
+  download: links          # only the start pages; the news are listed (URL + headline)
+  max_depth: 1
+  max_pages: 50
+  max_new_urls: 500
+  delay: 2.0
+  since_days: 7            # leave out news with an older date in their URL or feed
+
+sites:
+  - {id: abc, name: ABC, url: "https://www.abc.es", category: news, exclude_sections: [autor, favorito]}
+  - {id: lavanguardia, name: La Vanguardia, url: "https://www.lavanguardia.com", category: news,
+     exclude_sections: [comprobar-loteria, horoscopo, comprar, mivanguardia]}
+  - {id: elmundo, name: El Mundo, url: "https://www.elmundo.es", category: news, exclude_sections: [autor]}
+  - {id: 20minutos, name: 20minutos, url: "https://www.20minutos.es", category: news, exclude_sections: [estaticos]}
+  - {id: eldiario, name: elDiario.es, url: "https://www.eldiario.es", category: news, exclude_sections: [autores]}
+  - {id: europapress, name: Europa Press, url: "https://www.europapress.es", category: news}
+  - {id: larazon, name: La Razón, url: "https://www.larazon.es", category: news, exclude_sections: [autores, autor, tags]}
+  - {id: publico, name: Público, url: "https://www.publico.es", category: news}
+  - {id: elespanol, name: El Español, url: "https://www.elespanol.com", category: news}
+  - {id: rtve, name: RTVE, url: "https://www.rtve.es", category: news, exclude_sections: [autor]}
+  - {id: eldebate, name: El Debate, url: "https://www.eldebate.com", category: news, exclude_sections: [autor]}
+  - {id: libertaddigital, name: Libertad Digital, url: "https://www.libertaddigital.com", category: news}
+  - {id: theobjective, name: The Objective, url: "https://theobjective.com", category: news, exclude_sections: [autor]}
+  - {id: okdiario, name: OKDIARIO, url: "https://okdiario.com", category: news}
+  - {id: lavozdegalicia, name: La Voz de Galicia, url: "https://www.lavozdegalicia.es", category: news, exclude_sections: [firmas]}
+  - {id: infolibre, name: infoLibre, url: "https://www.infolibre.es", category: news, exclude_sections: [autores]}
+  - {id: elsaltodiario, name: El Salto, url: "https://www.elsaltodiario.com", category: news, exclude_sections: [autor]}
+  - {id: vozpopuli, name: Vozpópuli, url: "https://www.vozpopuli.com", category: news}
+  - {id: elplural, name: El Plural, url: "https://www.elplural.com", category: news}
+  - {id: antena3, name: Antena 3 Noticias, url: "https://www.antena3.com/noticias/", category: news}
+  - {id: lasexta, name: laSexta Noticias, url: "https://www.lasexta.com/noticias/", category: news}
+  - id: forocoches
+    name: ForoCoches
+    url: https://forocoches.com
+    category: forum
+    start_urls: ["/foro/", "/foro/forumdisplay.php?f=2"]   # home (featured threads), General
+    discovery: [links]
+    since_days: 0                              # threads are not dated in their URL
+    exclude_urls:
+      - "/member\\.php"
+      - "/search\\.php"
+      - "/private\\.php"
+      - "showthread\\.php\\?p="
+      - "forumdisplay\\.php\\?.*page="
+    extract:
+      items:                                   # every message of a thread: a `comment` record
+        selector: div.postbit_wrapper
+        id: {attr: id, pattern: '(\d+)'}
+        author: 'div[id^="postmenu_"] > a'
+        date: span.postdate
+        text: 'div[id^="post_message_"]'
+        quote: div.quote
+        quote_author: b
+        quote_id: {css: 'a[href*="showthread.php?p="]', attr: href, pattern: 'p=(\d+)'}
+        exclude_media: img.inlineimg
+        date_languages: [es]
+        timezone: Europe/Madrid
+
+# --- News (phase 2) -----------------------------------------------------------------------------
+
+news:
+  keywords: ["LOS40", "40 Principales", "Cadena 40"]   # whole words, no case nor accents
+  match_on: [url, link_text, title, text]              # where to look for them (default: all)
+  max_pages: 30            # pages downloaded per run (the rest wait for the next run)
+  # sites: [abc, eldiario]   # only some of the sites (default: all of them)
+  # seeds:                   # pages of the project on those sites (tags, searches)
+  #   abc: ["/temas/{keyword}/"]
+  # include_urls: []         # pages always taken; exclude_urls: regular expressions left out
+  # whole_sites: []          # sites whose every page is taken (e.g. the project's own website)
+  # media: {mode: archive, types: {images: true, thumbnails: true, videos: false}}  # default

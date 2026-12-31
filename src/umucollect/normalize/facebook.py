@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 from umucollect.normalize.common import (
     Picker,
     account_record,
     clean_mentions,
+    co_authors,
     comment_record,
     mentions_in,
     post_record,
@@ -94,6 +96,17 @@ def _duration(item: dict[str, Any]) -> float | None:
     return None
 
 
+def _page_name(profile: dict[str, Any]) -> str | None:
+    """Page name of a profile ("los40" from https://www.facebook.com/los40), as `author_handle`;
+    its display name if the URL has none."""
+    url = profile.get("url") or profile.get("profile_url") or ""
+    path = urlparse(url).path.strip("/") if "facebook.com/" in url else ""
+    name = path.rsplit("/", 1)[-1]
+    if name and name != "profile.php":
+        return name
+    return profile.get("short_name") or profile.get("name") or profile.get("id")
+
+
 def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
     if item.get("error") or not item.get("postId"):
         return []
@@ -121,8 +134,8 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
         post_type=_post_type(item),
         hashtags=_hashtags(p.get("textReferences")),
         mentions=clean_mentions(mentions_in(text)),
-        tagged_users=(
-            [c.get("name") or c.get("id") for c in collaborators]
+        collaborators=(
+            co_authors([_page_name(c) for c in collaborators], item.get("pageName"))
             if collaborators is not None
             else None
         ),

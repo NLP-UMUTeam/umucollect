@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.credentials import CredentialError, CredentialResolver
 from umucollect.io.http import ipv4_session
@@ -24,7 +25,7 @@ def media_root_path(config: UMUCollectProjectConfig) -> Path:
     data and the database stay in the base. Paths in the `media` table are relative to it, so
     the folder can be moved later by changing only the YAML.
     """
-    return Path(config.storage.media.path.format(base=config.paths.base))
+    return format_path(config.storage.media.path, config)
 
 
 def _apify_token(config: UMUCollectProjectConfig, source: SourceConfig) -> str | None:
@@ -70,7 +71,11 @@ def download_source_media(
 ) -> Counter:
     """Download the media referenced in one raw run of a source (the latest one by default)."""
     run_id = resolve_run_id(list_raw_runs(config, source), run_id, source_id=source.id)
-    raw_payload = read_json(raw_run_path(config, source, run_id))
+    raw_path = raw_run_path(config, source, run_id)
+    raw_payload = read_json(raw_path)
+    raw_payload["raw_dir"] = str(raw_path.parent)  # web pages: their HTML is in raw_dir/<run>/
+    if source.kind == "web" and source.options:
+        raw_payload["options"] = source.options  # the YAML of now, as when normalizing
 
     media_root = media_root_path(config)
     token = _apify_token(config, source)
@@ -117,7 +122,7 @@ def download_all_media(
             f"in the project YAML to download files"
         )
 
-    store = SQLiteStore(Path(config.storage.database.path.format(base=config.paths.base)))
+    store = SQLiteStore(format_path(config.storage.database.path, config))
     store.init()
     media_root_path(config).mkdir(parents=True, exist_ok=True)
 

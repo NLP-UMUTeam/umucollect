@@ -65,6 +65,24 @@ def _video_duration(item: dict[str, Any]) -> float | None:
     return None
 
 
+def requested_items(payload: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items that answer what was asked for.
+
+    Sources of replies ask for `conversationIds`. The Actor then also returns tweets that are
+    not replies to those conversations: promoted tweets (ads from other accounts, with no mark
+    that tells them apart; found in LOS40 on 2026-10-21). Without this they became posts and
+    accounts of the project. Only replies to the requested conversations are kept; sources that
+    do not ask for conversations (posts, searches) are not filtered.
+    """
+    actor_input = payload.get("input") or (payload.get("options") or {}).get("input") or {}
+    asked = {str(conversation) for conversation in actor_input.get("conversationIds") or []}
+    if not asked:
+        return items
+    return [
+        item for item in items if item.get("isReply") and str(item.get("conversationId")) in asked
+    ]
+
+
 def normalize_tweet(item: dict[str, Any]) -> list[dict[str, Any]]:
     """A tweet of the account (post + its author's profile) or a reply (comment)."""
     if item.get("noResults") or not item.get("id"):

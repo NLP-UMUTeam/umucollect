@@ -255,3 +255,21 @@ def test_cost_of_a_source_without_records_is_counted(tmp_path):
     assert by_source["fb_comments"]["cost_usd"] == 0.001
     assert by_source["fb_comments"]["posts"] == 0
     assert "yt_never_run" not in by_source
+
+
+def test_cost_of_sources_no_longer_in_the_yaml_still_counts(tmp_path):
+    """A platform turned off (disabled_platforms) keeps its runs and cost in the totals."""
+    config = make_project(tmp_path)
+    write_json(
+        tmp_path / f"raw/ig_old_posts/{R2}.json",
+        {
+            "collected_at": T2,
+            "platform": "instagram",
+            "backend": "apify",
+            "runs": [{"apify_run": {"usageTotalUsd": 1.5}}],
+        },
+    )
+
+    costs = compute_stats(config, by="source")["cost_by_source"]
+    assert costs["ig_old_posts"]["cost_usd"] == 1.5
+    assert costs["ig_old_posts"]["runs"] == 1

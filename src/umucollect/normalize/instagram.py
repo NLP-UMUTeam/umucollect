@@ -8,6 +8,7 @@ from umucollect.normalize.common import (
     Picker,
     account_record,
     clean_mentions,
+    co_authors,
     comment_record,
     mentions_in,
     post_record,
@@ -128,6 +129,12 @@ def normalize_post(item: dict[str, Any]) -> list[dict[str, Any]]:
         hashtags=p.get("hashtags"),
         mentions=clean_mentions(p.get("mentions")),
         tagged_users=tagged_users,
+        collaborators=co_authors(
+            [user.get("username") for user in p.get("coauthorProducers") or []],
+            item.get("ownerUsername"),
+        )
+        if "coauthorProducers" in item
+        else None,
         location=location,
         music=p.get("musicInfo"),
         is_paid=to_bool(p.get("paidPartnership")),

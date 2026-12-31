@@ -180,6 +180,15 @@ def clean_mentions(mentions: list[Any] | None) -> list[str] | None:
     return list(dict.fromkeys(name for name in names if name and not name.startswith("[")))
 
 
+def co_authors(names: list[Any] | None, author: str | None) -> list[str] | None:
+    """Collaborators of a post without its own author (Facebook lists the page itself)."""
+    cleaned = clean_mentions(names)
+    if cleaned is None:
+        return None
+    own = (author or "").lstrip("@").lower()
+    return [name for name in cleaned if name.lower() != own]
+
+
 def urls_in(text: str | None) -> list[str]:
     return [url.rstrip(".,)") for url in URL_PATTERN.findall(text or "")]
 
@@ -240,6 +249,8 @@ def post_record(platform: str, **fields: Any) -> dict[str, Any]:
         "emotes": None,
         "urls": None,
         "tagged_users": None,
+        # Co-authors of the post (Instagram collaborations, Facebook collaborators).
+        "collaborators": None,
         "location": None,
         "music": None,
         "is_paid": None,
@@ -290,4 +301,49 @@ def comment_record(platform: str, **fields: Any) -> dict[str, Any]:
     }
     base.update(fields)
     base["id"] = record_id(platform, "comment", base["comment_id"])
+    return base
+
+
+def page_record(**fields: Any) -> dict[str, Any]:
+    """Any web page saved by the crawler (normalize/web.py): the common fields of every page and
+    the parts of its HTML asked for in the YAML (`extracted`). `created_at` is its publication
+    date, when the page gives one."""
+    base = {
+        "record_type": "page",
+        "platform": "web",
+        "page_id": None,
+        "url": None,
+        "final_url": None,
+        "canonical_url": None,
+        # Served from another URL (e.g. a "registered users only" notice instead of a thread).
+        "redirected": None,
+        # Pages of the same item (a forum thread): its first page and this page's number.
+        "part_of": None,
+        "page_number": None,
+        "site": None,
+        "site_name": None,
+        "section": None,
+        "url_section": None,
+        "depth": None,
+        "found_via": None,
+        "http_status": None,
+        "fetched_at": None,
+        "page_type": None,
+        "types": None,
+        "title": None,
+        "description": None,
+        "text_raw": None,
+        "authors": None,
+        "created_at": None,
+        "modified_at": None,
+        "lang": None,
+        "keywords": None,
+        "image": None,
+        "extracted": {},
+        "media_refs": [],
+        "extra": {},
+        "raw": None,
+    }
+    base.update(fields)
+    base["id"] = record_id("web", "page", base["page_id"])
     return base

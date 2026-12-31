@@ -56,6 +56,8 @@ def print_stats(result: dict[str, Any], console: Console | None = None) -> None:
     table.add_row(*(f"[bold]{c}[/bold]" for c in ["TOTAL", *main_table_cells(result["totals"])]))
     console.print(table)
 
+    _print_sites(result, console)
+
     accounts = Table(title="Accounts")
     for title in ("Platform", "Handle", "Followers", "Change", "Snapshots", "Last (UTC)"):
         numeric = title in ("Followers", "Change", "Snapshots")
@@ -70,7 +72,8 @@ def print_stats(result: dict[str, Any], console: Console | None = None) -> None:
             str(row["snapshots"]),
             _short_date(row["last_collected_at"]),
         )
-    console.print(accounts)
+    if result["accounts"] or not result.get("sites"):
+        console.print(accounts)
 
     last = result.get("last_run")
     if last:
@@ -84,6 +87,72 @@ def print_stats(result: dict[str, Any], console: Console | None = None) -> None:
     _print_top(result, console)
     _print_history(result, console)
     _print_fields(result, console)
+
+
+def _print_sites(result: dict[str, Any], console: Console) -> None:
+    """Websites (`sites:`): state of their URLs, what the pages have, types and sections."""
+    if not result.get("sites"):
+        return
+
+    def with_new(row: dict[str, Any], name: str) -> str:
+        new = row.get(f"{name}_new") or 0
+        return f"{row.get(name, 0)} (+{new})" if new else str(row.get(name, 0))
+
+    def pct(value: Any) -> str:
+        return "-" if value is None else f"{value:.0f}"
+
+    table = Table(title="Websites (+N = new)")
+    columns = (
+        ("Site", "left"),
+        ("Found", "right"),
+        ("Downloaded", "right"),
+        ("%", "right"),
+        ("Pending", "right"),
+        ("Failed", "right"),
+        ("Listed", "right"),
+        ("Other", "right"),
+        ("%Text", "right"),
+        ("%Date", "right"),
+        ("%Image", "right"),
+        ("Redir.", "right"),
+        ("Last run", "right"),
+        ("Last (UTC)", "right"),
+    )
+    for title, justify in columns:
+        table.add_column(title, justify=justify, no_wrap=True)
+    for row in result["sites"]:
+        last_run = "-"
+        if row.get("last_run_pages") is not None:
+            last_run = f"{row['last_run_pages']} p, {row.get('last_run_seconds') or 0:.0f} s"
+        table.add_row(
+            row["site"],
+            with_new(row, "found"),
+            with_new(row, "downloaded"),
+            pct(row.get("downloaded_pct")),
+            str(row.get("pending", 0)),
+            str(row.get("failed", 0)),
+            str(row.get("listed", 0)),
+            str(row.get("other", 0)),
+            pct(row.get("text_pct")),
+            pct(row.get("date_pct")),
+            pct(row.get("image_pct")),
+            str(row.get("redirected", 0)),
+            last_run,
+            _short_date(row.get("last_downloaded_at")),
+        )
+    console.print(table)
+
+    for key, column, title in (
+        ("site_types", "page_type", "Pages by type (what the page says it is)"),
+        ("site_sections", "section", "Pages by section (most frequent)"),
+    ):
+        breakdown = Table(title=title)
+        for name, justify in (("Site", "left"), (column, "left"), ("Pages", "right")):
+            breakdown.add_column(name, justify=justify, no_wrap=True)
+        for row in result.get(key) or []:
+            pages = f"{row['pages']} (+{row['new']})" if row["new"] else str(row["pages"])
+            breakdown.add_row(row["site"], _text(row[column] or "-", 40), pages)
+        console.print(breakdown)
 
 
 def _print_top(result: dict[str, Any], console: Console) -> None:

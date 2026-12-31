@@ -75,11 +75,12 @@ schedules:
 schedule: twice_daily
 
 account_defaults:
-  posts: 5                 # at most 5 posts per platform on every run
+  posts: 20                # at most 20 posts per platform on every run (inside the window)
   comments_per_post: 50    # comments per post; Apify also caps the total (`max_results`)
   since_days: 7            # only posts of the last 7 days: the new ones, and the recent ones
                            # again (updated metrics and new comments)
   # replies: true          # replies to comments (default true)
+  # disabled_platforms: [instagram]   # turn platforms off (handles kept), e.g. to save Apify credit
   # schedule_by_platform: {youtube: twice_daily}   # another schedule for some platforms
   # The Actor and its input come from src/umucollect/config/accounts.py; they can be changed
   # here per <platform>_<kind>, e.g.:
@@ -88,6 +89,8 @@ account_defaults:
   #   tiktok_videos: {input: {shouldDownloadVideos: false}}
   #   instagram_comments: {max_results: 100, max_charge_usd: 0.5}
 
+# Super-category of the sources: `accounts:` and `queries:` are social networks (kind: social);
+# websites go in `sites:` (kind: web). Every record keeps it in collection.kind.
 accounts:
   - id: bbk                # source ids: bbk_<platform>_<kind>, e.g. bbk_instagram_posts
     category: event        # free label, kept in every record (collection.category)

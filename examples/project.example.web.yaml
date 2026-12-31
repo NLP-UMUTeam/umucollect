@@ -1,0 +1,143 @@
+# Websites of any kind (news, forums, recipes...): every downloaded page is saved whole (its HTML)
+# and its links are followed, like spatie/crawler or Crawlee; then each page becomes a `page`
+# record with the same fields whatever the site (context/NOTICIAS.md, section 6). No Apify:
+# plain requests to the public websites, with our own user agent, a delay between requests to
+# the same site and robots.txt respected. The sites are crawled at the same time.
+#
+#   umucollect validate examples/project.example.web.yaml --show-sources
+#   umucollect run examples/project.example.web.yaml      # collect, media, normalize, index
+#   umucollect export examples/project.example.web.yaml   # the exports below
+#
+# Where everything goes (under paths.base):
+#   raw/<site>_web/<run_id>.json              index of the run: one entry per page (URL, depth,
+#                                             where it was found, status, HTTP code, language...)
+#   raw/<site>_web/<run_id>/<page_id>.html.gz the whole HTML of every page, compressed
+#   normalized/web/<run_id>/pages.jsonl       one `page` record per downloaded page
+#   media/web/page/<page_id>/                 the images of the page's own content
+#   db.sqlite                                 tables `pages` (records) and `web_urls` (state of
+#                                             every URL: pending, downloaded, failed...)
+#
+# What is taken out of the HTML is done when normalizing, from the saved HTML: after changing
+# `extract:` below, `umucollect normalize` again gives the new fields without downloading anything.
+
+project:
+  id: webs
+  name: Websites
+  description: News, forum and recipe pages, with their main text, metadata and images.
+  timezone: Europe/Madrid
+
+paths:
+  base: /data/umucollect-projects/webs
+
+pipeline:
+  steps: [collect, media, normalize, index]   # add `export` to write the exports on every run
+
+# Images of every page's own content (its main JSON-LD object, or its og:image), not logos,
+# menus nor other pages; in media/web/page/<page_id>/.
+media:
+  mode: archive
+  types:
+    images: true
+    thumbnails: true
+    videos: false          # videos of news are big (~25 MB each)
+  limits:
+    max_file_size_mb: 500
+
+exports:
+  - id: pages
+    format: csv
+    dataset: pages
+    fields: [site, section, page_type, created_at, title, description, text_raw, url]
+
+# When it is collected (server time); `umucollect cron install` turns it into crontab lines.
+schedules:
+  twice_daily: "0 8,20 * * *"
+schedule: twice_daily
+
+# Settings of every site; each site can change any of them.
+site_defaults:
+  discovery: [links]       # links: follow the links of the site from its start pages; add
+                           # `sitemap` to also read its sitemaps (robots.txt, or `sitemaps:`)
+                           # and `rss` its RSS/Atom feeds (`feeds:` of a site, else the ones
+                           # its start pages announce)
+  max_depth: 1             # link levels followed from the start pages (1: the start page and
+                           # the pages it links)
+  download: all            # all: download every page found; links: only the pages whose links
+                           # are followed (the last level is listed in web_urls with the text
+                           # of its link, for the `news:` of each project to choose from)
+  max_pages: 50            # pages downloaded per run and site (the rest stay pending for the
+                           # next run; a page is downloaded once, except the start pages)
+  max_new_urls: 500        # new URLs registered per run and site
+  delay: 2.0               # seconds between requests to the same site
+  timeout_seconds: 30
+  user_agent: "UMUCollect/1.0 (research; Universidad de Murcia)"
+  since_days: 7            # leave out pages with an older date in their URL or sitemap (pages
+                           # without a date are kept); 0: no date limit
+  languages: [es]          # only pages in these languages (<html lang>); empty: any
+  extract:                 # parts of the HTML kept in every page record (`extracted`); by
+                           # default all: text, meta, opengraph, twitter, jsonld, links, images,
+                           # headings, dates, feeds (and selectors, if a site has them)
+    exclude: [links]       # e.g. all but the links of the page
+    # include: [meta, jsonld]   # or only these
+  # Types of JSON-LD that count as articles in raw files of the first news crawler (older data).
+  # schema_types: [NewsArticle, OpinionNewsArticle, ...]
+
+# Each site becomes a source `<id>_web` (kind: web). Every record keeps it in collection.kind.
+sites:
+  - id: abc                          # a newspaper: its home page links the latest news
+    name: ABC
+    url: https://www.abc.es
+    category: news                   # free label, kept in every record (collection.category)
+    exclude_sections: [autor]        # first part of the path to leave out (author pages)
+
+  - id: forocoches                   # a forum: its pages have ? (forumdisplay.php?f=2,
+    name: ForoCoches                 # showthread.php?t=...), they are crawled too
+    url: https://forocoches.com
+    category: forum
+    start_urls:                      # downloaded again on every run, to see their new threads
+      - /foro/                       # the home page (featured threads)
+      - /foro/forumdisplay.php?f=2   # a subforum (General)
+    since_days: 0                    # threads are not dated in their URL: no date limit
+    max_pages: 150                   # threads take up to `follow_pages` pages each
+    follow_pages: 5                  # next pages of each thread (showthread.php?t=1&page=2...)
+    highlights:                                # boxes of highlighted threads, kept run by run
+      tendencias: '#sidebar p.ellipse > a[href*="showthread.php?t="]'   # "Trending" (home page)
+    exclude_urls:
+      - "/member\\.php"              # profiles
+      - "/search\\.php"              # searches
+      - "/private\\.php"
+      - "showthread\\.php\\?p="        # a single message: a copy of a thread page
+      - "forumdisplay\\.php\\?.*page=" # older pages of the subforum lists
+    extract:
+      items:                         # every message of a thread: a `comment` record of it
+        selector: div.postbit_wrapper
+        id: {attr: id, pattern: '(\d+)'}                 # post521248235 -> 521248235
+        author: 'div[id^="postmenu_"] > a'
+        date: span.postdate                              # "Hoy 02:38", "29-oct-2026 14:11"
+        text: 'div[id^="post_message_"]'
+        quote: div.quote                                 # quoted messages, kept apart
+        quote_author: b
+        quote_id: {css: 'a[href*="showthread.php?p="]', attr: href, pattern: 'p=(\d+)'}
+        exclude_media: img.inlineimg                     # the forum's emoticons
+        date_languages: [es]
+        timezone: Europe/Madrid
+      # selectors:                   # own parts of its pages, by name, with CSS selectors
+      #   barra: {css: 'div.navbar', html: true}         # its HTML
+      #   perfiles: {css: 'div[id^="postmenu_"] > a', attr: href}   # an attribute
+
+  - id: kiwilimon                    # recipes: its home page builds its links with JavaScript,
+    name: Kiwilimón                  # so its sitemaps are read too
+    url: https://www.kiwilimon.com
+    category: recipes
+    discovery: [links, sitemap]
+    since_days: 0
+    languages: []                    # any language
+
+  # More options of a site:
+  # - id: bbcmundo
+  #   url: https://www.bbc.com/mundo           # a site with a path: only URLs under it
+  #   start_urls: [/, /topics/c2lej05epw5t]    # where every run starts (default: url, or the
+  #                                            # front pages of `sections`)
+  #   sections: [articles]                     # only these sections (first part of the path)
+  #   include_urls: ["/articles/"]             # only URLs that match one of these expressions
+  #   sitemaps: [https://www.bbc.com/sitemaps/https-index-com-mundo-news.xml]

@@ -25,4 +25,5 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
 
 def load_project_config(path: str | Path) -> UMUCollectProjectConfig:
     data = load_yaml(path)
+    data.setdefault("config_dir", str(Path(path).resolve().parent))
     return UMUCollectProjectConfig.model_validate(data)

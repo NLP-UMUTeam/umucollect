@@ -494,3 +494,158 @@ def test_comment_mentions_from_the_text_on_instagram_and_youtube():
         replies=None,
     )
     assert youtube["mentions"] == ["fan_1"]
+
+
+def x_replies_payload():
+    """Raw of an X replies source: replies to the requested conversation, a reply to a reply,
+    and a promoted tweet (an ad from another account, not a reply), as in LOS40 (2026-10-21)."""
+
+    def tweet(tweet_id, user, text, **fields):
+        return {
+            "type": "tweet",
+            "id": tweet_id,
+            "url": f"https://x.com/{user}/status/{tweet_id}",
+            "text": text,
+            "createdAt": "Tue Oct 21 18:00:00 +0000 2026",
+            "author": {"id": f"id_{user}", "userName": user, "name": user, "followers": 10},
+            "likeCount": 1,
+            "replyCount": 0,
+            **fields,
+        }
+
+    return {
+        "actor_id": "apidojo/tweet-scraper",
+        "input": {"conversationIds": ["100"], "maxItems": 50, "sort": "Latest"},
+        "items": [
+            tweet(
+                "101",
+                "fan1",
+                "¡Qué ganas!",
+                isReply=True,
+                conversationId="100",
+                inReplyToId="100",
+                inReplyToUsername="Los40",
+            ),
+            tweet(
+                "102",
+                "fan2",
+                "@fan1 yo también",
+                isReply=True,
+                conversationId="100",
+                inReplyToId="101",
+                inReplyToUsername="fan1",
+            ),
+            tweet("900", "XBusiness", "Launch ads in minutes", isReply=False, conversationId="900"),
+        ],
+    }
+
+
+def test_x_replies_drop_promoted_tweets():
+    from umucollect.media import extract_media_refs
+    from umucollect.normalize.thread import set_thread
+
+    payload = x_replies_payload()
+    payload["items"][2]["extendedEntities"] = {
+        "media": [{"type": "photo", "media_url_https": "https://pbs.twimg.com/media/ad.jpg"}]
+    }
+    records = normalize_payload(payload)
+
+    # The ad gives no post, no account and no comment; the two replies stay.
+    assert [r["record_type"] for r in records] == ["comment", "comment"]
+    assert not any("XBusiness" in str(r.get("author_handle")) for r in records)
+    assert not any("ad.jpg" in ref.source_url for ref in extract_media_refs(payload))
+
+    comments = {r["comment_id"]: r for r in records}
+    set_thread(list(comments.values()), [])
+    assert comments["101"]["depth"] == 0 and comments["101"]["reply_to_handle"] == "Los40"
+    assert comments["102"]["parent_comment_id"] == "101"
+    assert comments["102"]["depth"] == 1
+    assert comments["102"]["root_comment_id"] == "101"
+    assert comments["102"]["reply_to_handle"] == "fan1"
+
+
+def test_x_sources_without_conversations_are_not_filtered():
+    payload = x_replies_payload()
+    del payload["input"]  # e.g. the posts of the account (searchTerms "from:Los40")
+    kinds = sorted(r["record_type"] for r in normalize_payload(payload))
+    assert kinds.count("post") == 1  # the original tweet is a post there
+
+
+def test_collaborators_of_instagram_and_facebook_posts():
+    from umucollect.normalize.facebook import normalize_post as facebook_post
+    from umucollect.normalize.instagram import normalize_post as instagram_post
+
+    [ig] = instagram_post(
+        {
+            "id": "1",
+            "url": "https://www.instagram.com/p/AB/",
+            "ownerUsername": "los40spain",
+            "coauthorProducers": [{"username": "los40usa"}, {"username": "@Teatroeslava"}],
+        }
+    )
+    assert ig["collaborators"] == ["los40usa", "Teatroeslava"]
+    [no_field] = instagram_post({"id": "2", "ownerUsername": "x"})
+    assert no_field["collaborators"] is None  # not given: unknown, not empty
+
+    [fb] = facebook_post(
+        {
+            "postId": "9",
+            "pageName": "carac",
+            "collaborators": [
+                {"url": "https://www.facebook.com/carac", "short_name": "Carac"},  # itself
+                {"url": "https://www.facebook.com/los40", "short_name": "LOS40 España"},
+                {"url": "https://www.facebook.com/profile.php?id=1", "short_name": "Ana"},
+            ],
+        }
+    )
+    assert fb["collaborators"] == ["los40", "Ana"]  # the page name, like author_handle
+
+
+def test_normalize_all_sources_includes_raw_folders_not_in_the_yaml(tmp_path):
+    """A disabled platform (or a renamed source) keeps its raw data: --all-sources renormalizes it."""
+    import json as _json
+
+    from umucollect.config.schema import UMUCollectProjectConfig
+    from umucollect.pipeline.normalize import normalize_all
+
+    config = UMUCollectProjectConfig.model_validate(
+        {
+            "project": {"id": "t"},
+            "paths": {"base": str(tmp_path)},
+            "credentials": [{"id": "a", "provider": "apify"}],
+            "account_defaults": {"disabled_platforms": ["instagram"]},
+            "accounts": [{"id": "bbk", "platforms": {"instagram": "bbk", "x": "bbk"}}],
+        }
+    )
+    raw = tmp_path / "raw" / "bbk_instagram_posts" / "20261023T080000Z.json"
+    raw.parent.mkdir(parents=True)
+    raw.write_text(
+        _json.dumps(
+            {
+                "platform": "instagram",
+                "account": "bbk",
+                "collected_at": "2026-10-23T08:00:00+00:00",
+                "runs": [
+                    {
+                        "actor_id": "apify/instagram-scraper",
+                        "items": [
+                            {
+                                "id": "p1",
+                                "url": "https://www.instagram.com/p/AB/",
+                                "ownerUsername": "bbk",
+                                "coauthorProducers": [{"username": "x"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+    assert normalize_all(config, run_id="20261023T080000Z") == {}  # not in the YAML
+    result = normalize_all(config, run_id="20261023T080000Z", all_sources=True)
+    assert result["instagram/20261023T080000Z"]["post"] == 1
+    posts = tmp_path / "normalized/instagram/20261023T080000Z/posts.jsonl"
+    [post] = [_json.loads(line) for line in posts.open()]
+    assert post["collaborators"] == ["x"]
+    assert post["collection"]["account"] == "bbk"

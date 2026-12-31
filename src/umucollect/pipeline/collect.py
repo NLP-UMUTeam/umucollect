@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from rich import progress
-
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 from umucollect.connectors.apify import (
     run_apify_actor_source,
@@ -39,8 +39,22 @@ def collect_source_raw(
 ) -> Path:
     """Collect one source and persist raw connector output as a new per-run JSON file."""
     resolver = CredentialResolver(config.credentials)
+    run_id = run_id or new_run_id()
 
-    if source.platform == "youtube" and source.backend == "api" and source.connector == "channel":
+    if source.platform == "web" and source.backend == "crawler":
+        # Website (`sites:`): crawl, keeping the state of its URLs in the project database
+        # (web_urls) and the HTML of its pages next to the raw file.
+        from umucollect.connectors.web.crawler import collect_site
+        from umucollect.pipeline.runs import raw_source_dir
+        from umucollect.store import SQLiteStore
+
+        store = SQLiteStore(format_path(config.storage.database.path, config))
+        store.init()
+        # The HTML of every page goes next to the raw file of the run: raw/<source>/<run_id>/.
+        html_dir = raw_source_dir(config, source) / run_id
+        payload = collect_site(source, store, run_id, html_dir=html_dir)
+
+    elif source.platform == "youtube" and source.backend == "api" and source.connector == "channel":
         payload: dict[str, Any] = run_youtube_channel_source(source, resolver)
 
     elif source.platform == "youtube" and source.backend == "api":
@@ -87,7 +101,7 @@ def collect_source_raw(
             f"Unsupported source platform/backend: {source.platform!r}/{source.backend!r}"
         )
 
-    run_id, output_path = new_raw_run_path(config, source, run_id or new_run_id())
+    run_id, output_path = new_raw_run_path(config, source, run_id)
 
     payload = {
         "source_id": source.id,
@@ -98,6 +112,7 @@ def collect_source_raw(
         "account": source.account,
         "category": source.category,
         "query": source.query,
+        "kind": source.kind,
         "options": source.options,
         "run_id": run_id,
         "collected_at": _utc_now_iso(),
@@ -218,12 +233,51 @@ def collect_all_raw(
 
     Sources run in YAML order; a source with `inputs_from` uses the items of a source collected
     before it in this run. A failing source is reported and the others go on.
+
+    Websites (`sites:`) are collected at the same time, one thread per site, while the
+    social sources run one after the other: each site keeps its own `delay` and robots.txt, so
+    no site gets more requests than alone. Results keep the YAML order.
     """
     run_id = run_id or new_run_id()
     collected: dict[str, dict[str, Any]] = {}
-    results: list[CollectResult] = []
+    results: dict[str, CollectResult] = {}
     sources = list(select_sources(config, source_id))
+    sites = [source for source in sources if is_site(source)]
 
+    with ThreadPoolExecutor(max_workers=max(1, min(len(sites), MAX_PARALLEL_SITES))) as pool:
+        running = {source.id: pool.submit(_collect_one, config, source, run_id) for source in sites}
+        _collect_in_order(
+            config, [s for s in sources if not is_site(s)], run_id, collected, results
+        )
+        for source_id_, future in running.items():
+            results[source_id_] = future.result()
+
+    return [results[source.id] for source in sources if source.id in results]
+
+
+# Websites collected at the same time (one thread each).
+MAX_PARALLEL_SITES = 8
+
+
+def is_site(source: SourceConfig) -> bool:
+    return source.platform == "web" and source.backend == "crawler"
+
+
+def _collect_one(config: UMUCollectProjectConfig, source: SourceConfig, run_id: str):
+    """One source that does not depend on others; a failure is reported, not raised."""
+    try:
+        return CollectResult(source.id, path=collect_source_raw(config, source, run_id=run_id))
+    except Exception as error:  # noqa: BLE001 - report and go on with the next source
+        return CollectResult(source.id, error=f"{type(error).__name__}: {error}"[:1000])
+
+
+def _collect_in_order(
+    config: UMUCollectProjectConfig,
+    sources: list[SourceConfig],
+    run_id: str,
+    collected: dict[str, dict[str, Any]],
+    results: dict[str, CollectResult],
+) -> None:
     for source in progress(
         sources,
         desc="collect",
@@ -233,13 +287,13 @@ def collect_all_raw(
         try:
             effective = resolve_chained_source(source, collected)
         except ChainError as error:
-            results.append(CollectResult(source.id, skipped=str(error)))
+            results[source.id] = CollectResult(source.id, skipped=str(error))
             continue
 
         chain = effective.options.get("inputs_from_applied")
         if chain and not effective.options["input"][chain["input_key"]]:
             reason = f"nothing to collect: {chain['source']!r} has no items"
-            results.append(CollectResult(source.id, skipped=reason))
+            results[source.id] = CollectResult(source.id, skipped=reason)
             continue
 
         try:
@@ -247,10 +301,8 @@ def collect_all_raw(
         except Exception as error:  # noqa: BLE001 - report and go on with the next source
             message = f"{type(error).__name__}: {error}"[:1000]
             failed_run = getattr(error, "run", None) or None
-            results.append(CollectResult(source.id, error=message, failed_run=failed_run))
+            results[source.id] = CollectResult(source.id, error=message, failed_run=failed_run)
             continue
 
         collected[source.id] = read_json(path)
-        results.append(CollectResult(source.id, path=path))
-
-    return results
+        results[source.id] = CollectResult(source.id, path=path)

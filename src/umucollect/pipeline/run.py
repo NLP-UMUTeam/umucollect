@@ -9,8 +9,9 @@ reported and the run goes on with the other sources and the next steps; the run 
 "finished with problems". An unexpected error in any other step stops the run, so data is never
 indexed half-way.
 
-Every run writes a manifest, `{base}/manifests/<run_id>.json`, whatever its outcome: steps,
-durations, problems, and per source what was collected and what it cost in Apify.
+Every run writes a manifest, `{rrss}/manifests/<run_id>.json` (`{rrss}` is `{base}` by default),
+whatever its outcome: steps, durations, problems, and per source what was collected and what it
+cost in Apify.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from umucollect.config.paths import manifests_dir
 from umucollect.config.schema import UMUCollectProjectConfig
 from umucollect.export import run_exports
 from umucollect.io.json import read_json, write_json
@@ -30,6 +32,7 @@ from umucollect.pipeline.index import index_all
 from umucollect.pipeline.media import download_all_media
 from umucollect.pipeline.normalize import normalize_all
 from umucollect.pipeline.runs import new_run_id
+from umucollect.pipeline.sources import social_part
 
 
 class StepFailed(RuntimeError):
@@ -121,8 +124,16 @@ def _media(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
     )
 
 
+def _this_run(config: UMUCollectProjectConfig, run_id: str) -> str | None:
+    """The run to normalize and index: the one just collected, so that platforms not collected
+    now (turned off with disabled_platforms, failed, or with nothing new) are not processed
+    again every run; when they are collected again, their data has this run id and goes in as
+    usual. Without a `collect` step, the latest run of each source (as before)."""
+    return run_id if "collect" in config.pipeline.steps else None
+
+
 def _normalize(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
-    counts = normalize_all(config)
+    counts = normalize_all(config, run_id=_this_run(config, run_id))
     return StepResult(
         lines=[
             f"{name}: {_summary(values)}" if isinstance(values, dict) else f"{name}: {values}"
@@ -133,7 +144,7 @@ def _normalize(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
 
 
 def _index(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
-    results = index_all(config)
+    results = index_all(config, run_id=_this_run(config, run_id))
     return StepResult(
         lines=[
             f"{name}: {_summary(values) if isinstance(values, dict) else values}"
@@ -155,17 +166,48 @@ def _export(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
     )
 
 
+def _news(config: UMUCollectProjectConfig, run_id: str) -> StepResult:
+    """Phase 2 of the websites: the news of the project (`news:`, pipeline/news.py)."""
+    from umucollect.pipeline.news import run_news
+
+    result = run_news(config, run_id)
+    seeds = result["seeds"]
+    phase1 = result.get("phase1")
+    lines = [] if phase1 is None else [
+        f"phase 1 (sites into paths.web): {', '.join(phase1['sites']) or 'none'}"
+        + (f"; failed: {'; '.join(phase1['failed'])}" if phase1["failed"] else "")
+    ]
+    lines += [
+        f"seeds: {seeds['pages']} pages, {seeds['new_urls']} new URLs"
+        + (f", failed: {'; '.join(seeds['failed'])}" if seeds["failed"] else ""),
+        (
+            f"candidates: {result['candidates']} ({_summary(result['matched_on'])}), "
+            f"left for next runs: {result['left_for_next_runs']}"
+        ),
+        f"pages: {_summary(result['pages'])}",
+    ]
+    for step in ("normalize", "index"):
+        for name, values in (result.get(step) or {}).items():
+            lines.append(f"{step} {name}: {_summary(values) if isinstance(values, dict) else values}")
+    for name, values in (result.get("media") or {}).items():
+        lines.append(f"media {name}: {_summary(values)}")
+    problems = [f"news seed {failed}" for failed in seeds["failed"]]
+    problems += [f"news site {failed}" for failed in (phase1 or {}).get("failed", [])]
+    return StepResult(lines=lines, problems=problems, details=result)
+
+
 STEPS: dict[str, Callable[[UMUCollectProjectConfig, str], StepResult]] = {
     "collect": _collect,
     "media": _media,
     "normalize": _normalize,
     "index": _index,
     "export": _export,
+    "news": _news,
 }
 
 
 def manifest_path(config: UMUCollectProjectConfig, run_id: str) -> Path:
-    return Path(config.paths.base) / "manifests" / f"{run_id}.json"
+    return manifests_dir(config) / f"{run_id}.json"
 
 
 def run_pipeline(
@@ -185,9 +227,11 @@ def run_pipeline(
     Raises StepFailed when a step fails unexpectedly (the manifest is written anyway).
     """
     run_id = run_id or new_run_id()
-    collect_config = config
+    # With `news:`, the `sites:` are phase 1 of the news: crawled by the `news` step, not here.
+    social = social_part(config)
+    collect_config = social
     if schedule is not None:
-        collect_config = config.model_copy(update={"sources": config.sources_of_schedule(schedule)})
+        collect_config = social.model_copy(update={"sources": social.sources_of_schedule(schedule)})
     started_run = datetime.now(UTC)
     problems: list[str] = []
     manifest: dict[str, Any] = {
@@ -206,7 +250,8 @@ def run_pipeline(
             manifest["steps"].append(record)
 
             try:
-                result = STEPS[step](collect_config if step == "collect" else config, run_id)
+                step_config = {"collect": collect_config, "news": config}.get(step, social)
+                result = STEPS[step](step_config, run_id)
             except Exception as error:
                 record.update(status="failed", error=f"{type(error).__name__}: {error}")
                 raise StepFailed(step, f"{type(error).__name__}: {error}") from error

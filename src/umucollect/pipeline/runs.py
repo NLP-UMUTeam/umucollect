@@ -16,6 +16,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+from umucollect.config.paths import format_path
 from umucollect.config.schema import SourceConfig, UMUCollectProjectConfig
 
 RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
@@ -36,12 +37,8 @@ def new_run_id(now: datetime | None = None) -> str:
     return now.astimezone(UTC).strftime(RUN_ID_FORMAT)
 
 
-def _format_path(template: str, base: str) -> Path:
-    return Path(template.format(base=base))
-
-
 def raw_source_dir(config: UMUCollectProjectConfig, source: SourceConfig) -> Path:
-    return _format_path(config.storage.raw.path, base=config.paths.base) / source.id
+    return format_path(config.storage.raw.path, config) / source.id
 
 
 def _legacy_raw_path(directory: Path) -> Path | None:
