@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -457,6 +458,19 @@ class SQLiteStore:
                     ),
                 ).rowcount
                 for row in rows
+            )
+
+    def web_promote_continuations(self, site: str, rows: list[dict[str, Any]]) -> None:
+        """Queue rediscovered pagination links only if previously listed at a deeper level."""
+        if not rows:
+            return
+        with closing(self.connect()) as connection, connection:
+            connection.executemany(
+                """
+                UPDATE web_urls SET depth = ?, status = 'pending'
+                WHERE site = ? AND url = ? AND status = 'listed' AND depth > ?
+                """,
+                [(row["depth"], site, row["url"], row["depth"]) for row in rows],
             )
 
     def web_list_deep_pending(self, site: str, max_depth: int) -> int:

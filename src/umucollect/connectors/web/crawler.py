@@ -39,7 +39,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from umucollect.connectors.web.client import WebClient
 from umucollect.connectors.web.discover import (
@@ -91,6 +91,13 @@ def _save_html(html_dir: Path | None, name: str, text: str) -> str | None:
     with gzip.open(path, "wt", encoding="utf-8") as handle:
         handle.write(text)
     return f"{html_dir.name}/{path.name}"
+
+
+def _pagination_key(url: str) -> tuple[str, list[tuple[str, str]]]:
+    """Compare only. Preserve the request URL and the order of repeated values."""
+    parts = urlsplit(url)
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    return parts._replace(query="").geturl(), sorted(pairs, key=lambda pair: pair[0])
 
 
 def collect_site(
@@ -147,6 +154,14 @@ def collect_site(
         fresh = [row for row in unique if row["url"] not in known]
         store.web_add_urls(site, fresh[:room], run_id)
         store.web_fill_texts([row for row in unique if row["url"] in known])
+        # A previous crawl may have listed a continuation as a last-level link.
+        if only_links:
+            store.web_promote_continuations(site, [
+                row for row in unique
+                if row["url"] in known and row.get("continuation") and row["depth"] < max_depth
+            ])
+        for row in fresh:
+            row.pop("continuation", None)
         new_urls.extend(fresh[: max(room, 0)])
 
     follow_pages = int(options.get("follow_pages") or 1)
@@ -159,14 +174,15 @@ def collect_site(
         only its page number, up to `follow_pages`) at the same depth, as a continuation; the
         other links one level deeper, up to `max_depth`. Each with the text of its link."""
         first, _ = continuation(page_url, page_params)
+        first_key = _pagination_key(first)
         texts = texts or {}
         rows = []
         for link in links:
             link_first, number = continuation(link, page_params)
             row = {"url": link, "found_via": page_url, "link_text": texts.get(link)}
-            if link_first == first and number > 1:
+            if number > 1 and _pagination_key(link_first) == first_key:
                 if number <= follow_pages:
-                    rows.append({**row, "depth": depth})
+                    rows.append({**row, "depth": depth, "continuation": True})
             elif depth < max_depth:
                 rows.append({**row, "depth": depth + 1})
         return rows
